@@ -101,7 +101,7 @@ oversubscribed OOM puts at risk.
 | dayandyou-api-staging | 320m | not measured (main pool 2 + payments pool 1-2) | re-measure once the API's argon2 gate lands |
 | dayandyou-api-scheduler-staging | 128m | 93 MiB peak, measured locally | keep |
 | nginx / filter / proxy / zenvora-admin | 64m / 16m / 16m / 128m | small | keep |
-| family-api-laravel | 512m | ~79 MiB idle (image smoke test); peak not measured | measure a face sweep and a 50 MB upload; set ~1.5x peak |
+| family-api-laravel | 512m | ~79 MiB idle (image smoke test); peak not measured | measure a 50 MB upload (and a face sweep if re-enabled); set ~1.5x peak |
 | **Total** | **2320 MiB** (compose limits, 2026-11-28: Express family api retired, family-api-laravel added) | ~660 MB measured | target: total of measured peaks x 1.5, well under 1.9 GiB minus Postgres |
 
 To gather the evidence (host, read-only, run over a normal week including a
@@ -1306,8 +1306,7 @@ reload.
 
 The family-media sweeps (visibility repair, stranded backup claims, orphan
 upload intents, offsite backups, audit retention, expired refresh tokens,
-trash retention, pending offsite deletes; then face embeddings and face
-clustering) are artisan commands of the Laravel API, run in the live
+trash retention, pending offsite deletes) are artisan commands of the Laravel API, run in the live
 `family-api-laravel` container from `ubuntu`'s crontab. Nothing in this
 repository schedules them and no container runs a schedule, so they run
 exactly once. The crontab itself is family-media's `infra/crontab.txt`
@@ -1316,8 +1315,18 @@ exactly once. The crontab itself is family-media's `infra/crontab.txt`
 | Time (host) | Command (from `/opt/homelab-infra`) | Guard | Log |
 | --- | --- | --- | --- |
 | `0 4,12,20 * * *` | `docker compose exec -T family-api-laravel php artisan family:sweep` | none (steps are leased) | `/var/log/family-sweep.log` |
-| `20 4,12,20 * * *` | `... php artisan family:sweep-face-embeddings` (batch 50, the default) | `flock -n /tmp/family-sweep-face.lock` | `/var/log/family-sweep-face.log` |
-| `40 4,12,20 * * *` | `... php artisan family:sweep-face-clustering` (batch 100) | `flock -n /tmp/family-sweep-cluster.lock` | `/var/log/family-sweep-cluster.log` |
+| `20 4,12,20 * * *` **disabled 2026-12-06** | `... php artisan family:sweep-face-embeddings` (batch 50, the default) | `flock -n /tmp/family-sweep-face.lock` | `/var/log/family-sweep-face.log` |
+| `40 4,12,20 * * *` **disabled 2026-12-06** | `... php artisan family:sweep-face-clustering` (batch 100) | `flock -n /tmp/family-sweep-cluster.lock` | `/var/log/family-sweep-cluster.log` |
+
+The two face sweeps are disabled: on 2026-12-06 the CEO decided the family-media
+people (faces) feature is hidden in the UI and its data kept. On the host both
+lines are commented out with the prefix `# disabled 2026-12-06 fma (people
+hidden; data kept): `; the backup is `/home/ubuntu/crontab.bak-20261206-fma`.
+family-media `infra/crontab.txt` carries the same change (family-media#81). The
+API commands still exist. To re-enable, uncomment the two lines in `crontab -e`
+(or restore the backup) and `touch` their two logs as in the install step.
+Effects: uploads no longer contend with a face batch, and the face logs stop
+growing.
 
 The Express crontab (`node dist/scripts/sweep*.js` in the `api` container) was
 never installed on this host (family-media jobs-inventory: face scans stopped
@@ -1333,7 +1342,7 @@ production data. Several steps **delete data**:
 | pending offsite deletes | offsite backup copies already queued for deletion |
 | offsite backups | nothing (writes copies to `OFFSITE_BACKUP_URI`) |
 
-The face sweeps only add rows (embeddings, person assignments). There is no
+The face sweeps (disabled, see above) only add rows (embeddings, person assignments). There is no
 dry-run option (`family:sweep` takes none at family-media-api 9b023ec). So the
 first run is by hand, after the cutover's verified database dump, with counts
 taken before and after; the cron is installed only once that run is checked:
@@ -1355,20 +1364,26 @@ reviewed, the orphan-intent and face re-scan safety counts at 0) are step 9 of
 `infra/crontab.txt`, 37d0bd90 or later on main):
 
 ```bash
-for f in family-sweep family-sweep-face family-sweep-cluster; do
+# Only family-sweep is active; add family-sweep-face and family-sweep-cluster to re-enable the face sweeps.
+for f in family-sweep; do
   sudo touch /var/log/$f.log && sudo chown ubuntu:ubuntu /var/log/$f.log && sudo chmod 0640 /var/log/$f.log
 done
 { crontab -l 2>/dev/null; cat crontab.txt; } | crontab -
-crontab -l | grep -c 'family-api-laravel php artisan family:sweep'                  # 3
+crontab -l | grep -c '^[^#].*family-api-laravel php artisan family:sweep'           # 1 (the two face lines are commented out)
 ```
 
-Face sweeps and uploads share the app's container-wide pixel lock (one Node job
-at a time): an upload that waits more than 10 s for a running face batch gets a
-503 and can be retried; the face sweeps are also under `flock -n`, so they never
-overlap each other. Each command exits 1 when any step failed; the log files
+To re-enable the face sweeps later, uncomment the two `family:sweep-face-*`
+lines (keep the `# disabled ...` prefix out) and create their two logs with the
+same `touch`/`chown`/`chmod` loop over `family-sweep-face family-sweep-cluster`.
+
+While enabled, face sweeps and uploads share the app's container-wide pixel lock
+(one Node job at a time): an upload that waits more than 10 s for a running face
+batch gets a 503 and can be retried; the face sweeps are also under `flock -n`,
+so they never overlap each other. With them disabled there is no such
+contention. Each command exits 1 when any step failed; the log files
 are the only trace, so read them after the first scheduled run. They are not
 rotated yet (a `logrotate` rule is an open item). Rollback: `crontab -e` and
-delete the three lines; nothing else depends on them.
+delete the `family:sweep` line (and any re-enabled face lines); nothing else depends on them.
 
 ## Container hardening
 
