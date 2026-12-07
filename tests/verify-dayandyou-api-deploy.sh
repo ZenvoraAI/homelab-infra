@@ -107,6 +107,17 @@ chmod +x "$BIN"/* "$TMP/image-pins.sh"
 mkdir -p "$TMP/bin-nopg"
 for f in "$BIN"/*; do [ "$(basename "$f")" = pg_dump ] || ln -s "$f" "$TMP/bin-nopg/"; done
 
+# The deploy's PATH is the fakes plus symlinks to exactly the real tools the script and the fakes
+# use, never /usr/bin or /bin: a runner with a real pg_dump (ubuntu-latest has /usr/bin/pg_dump)
+# would otherwise answer the "without pg_dump" cases. Any tool added to the script must be listed.
+REAL_TOOLS=(bash base64 cat chmod cp cut date env gzip id ls mkdir mktemp rm seq sleep tail tr xargs)
+TOOLS="$TMP/tools"; mkdir -p "$TOOLS"
+for t in "${REAL_TOOLS[@]}"; do
+  real="$(command -v "$t")" && [ "${real#/}" != "$real" ] || fail "required tool not found: $t"
+  ln -s "$real" "$TOOLS/$t"
+done
+PATH="$TMP/bin-nopg:$TOOLS" command -v pg_dump >/dev/null && fail "the no-pg_dump PATH still finds a pg_dump"
+
 # The script without its last line, then test-only overrides; fd 9 stands in
 # for the gate's lock, which the deploy inherits and must keep open.
 [ "$(tail -n 1 "$SCRIPT")" = 'main "$@" < /dev/null' ] || fail "the script must end with: main \"\$@\" < /dev/null"
@@ -144,7 +155,7 @@ run_deploy() {
   [ -z "${NO_PG_DUMP:-}" ] || bin="$TMP/bin-nopg"
   touch "$RUN/log" "$RUN/curl-stdin" "$RUN/docker-env" "$RUN/gate-lock"
   STATUS=0
-  env -i PATH="$bin:/usr/bin:/bin" HOME="$RUN" LOG="$RUN/log" CURL_STDIN="$RUN/curl-stdin" \
+  env -i PATH="$bin:$TOOLS" HOME="$RUN" LOG="$RUN/log" CURL_STDIN="$RUN/curl-stdin" \
     DOCKER_ENV="$RUN/docker-env" PGPASS_COPY="$RUN/pgpass" EXPECTED_SECRET="$ORIGIN_SECRET" \
     EXPECTED_BASIC="$(basic "$GATE_PASSWORD")" FAKE_MAP="$map_path" FAKE_ENV="$RUN/ssm.env" \
     FAKE_SECRETS_DIR="$RUN/secrets" ${EXTRA[@]+"${EXTRA[@]}"} \
