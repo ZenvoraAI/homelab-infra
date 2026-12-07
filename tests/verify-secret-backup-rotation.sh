@@ -53,7 +53,9 @@ backups=$(ls "$ENV_FILE".bak-* 2>/dev/null | wc -l | tr -d ' ')
 grep -q '^SECRET=v3$' "$ENV_FILE".bak-* || fail "the one backup should hold v3 (the previous value)"
 grep -l -e '^SECRET=v1$' -e '^SECRET=v2$' "$ENV_FILE".bak-* 2>/dev/null \
   && fail "a value rotated out more than once is still on disk"
-[ "$(stat -f '%Lp' "$ENV_FILE".bak-* 2>/dev/null || stat -c '%a' "$ENV_FILE".bak-*)" = 600 ] \
+# GNU form first: GNU stat -f means "file system" and would print that before
+# failing, so a BSD-first fallback reads garbage on Linux.
+[ "$(stat -c '%a' "$ENV_FILE".bak-* 2>/dev/null || stat -f '%Lp' "$ENV_FILE".bak-*)" = 600 ] \
   || fail "the backup is not mode 0600"
 
 echo "PASS: secret backup rotation keeps exactly one backup"

@@ -23,7 +23,9 @@ fail() { printf 'FAIL: %b\n' "$*" >&2; exit 1; }
 # --- compose -------------------------------------------------------------------
 # shellcheck disable=SC2016  # Ruby source; #{...} is Ruby interpolation
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  doc = YAML.load(File.read(ENV.fetch("COMPOSE")))
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Psych 4 (Ruby 3.1+) refuses the x-logging alias in YAML.load; 2.6 has no unsafe_load.
+  doc = YAML.respond_to?(:unsafe_load) ? YAML.unsafe_load(src) : YAML.load(src)
   services = doc.fetch("services")
   errors = []
   api, sched = services["memorial-api-laravel"], services["memorial-api-laravel-scheduler"]

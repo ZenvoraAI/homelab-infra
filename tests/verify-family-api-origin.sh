@@ -120,7 +120,9 @@ grep -qE '^[[:space:]]*map_hash_bucket_size[[:space:]]+(128|256);' <<<"$(code "$
 
 # --- compose: the secret dir reaches nginx only, read-only ----------------------
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  services = YAML.load(File.read(ENV.fetch("COMPOSE"))).fetch("services")
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Psych 4 (Ruby 3.1+) refuses the x-logging alias in YAML.load; 2.6 has no unsafe_load.
+  services = (YAML.respond_to?(:unsafe_load) ? YAML.unsafe_load(src) : YAML.load(src)).fetch("services")
   mounts = Array(services.dig("nginx", "volumes")).map(&:to_s)
   abort "FAIL: nginx must mount /opt/secrets/family-media-origin:/etc/nginx/family-secrets:ro" unless mounts.include?("/opt/secrets/family-media-origin:/etc/nginx/family-secrets:ro")
   abort "FAIL: nginx must mount the family FastCGI include dir read-only" unless mounts.include?("./nginx/family:/etc/nginx/family:ro")
