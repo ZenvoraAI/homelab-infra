@@ -94,6 +94,13 @@ if ! grep -qx 'tail fd9 closed' "$TMP/tail.log" || grep -q 'fd9 open' "$TMP/tail
 fi
 grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end with the deploy (--pid):\n$(cat "$TMP/tail.log")"
 
+# 3c. The lock is real (S2-SV review M8; tests/lib/real-flock.sh): while
+# another deploy holds it the gate refuses, and it waits for one that ends.
+# shellcheck source=tests/lib/real-flock.sh
+. "$ROOT/tests/lib/real-flock.sh"
+TIP="$(advance three-lock)"
+gate_lock_test FAMILY_GATE_LOCK_WAIT_SECONDS "deploy-family-api-laravel $REL $TIP" "deployed $REL from $TIP"
+
 # Release provenance (review H-1): a release that is not a commit on
 # ZenvoraAI/family-media-api main is refused before anything runs, and so is any release
 # while the mirror cannot be fetched (a stale mirror is never trusted).

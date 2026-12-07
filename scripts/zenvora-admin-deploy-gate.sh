@@ -18,6 +18,11 @@ set -euo pipefail
 REPO="${ZENVORA_ADMIN_GATE_REPO:-/opt/homelab-infra}"
 LOCK="${ZENVORA_ADMIN_GATE_LOCK:-/run/lock/zenvora-admin-deploy.lock}"
 LOCK_WAIT_SECONDS=600
+# Tests only (they prove a held lock refuses, in seconds): the installed copy
+# ignores it (-ef: the same file, whatever path or link reached it).
+if ! [ "${BASH_SOURCE[0]}" -ef /usr/local/sbin/zenvora-admin-deploy-gate ]; then
+  LOCK_WAIT_SECONDS="${ZENVORA_ADMIN_GATE_LOCK_WAIT_SECONDS:-$LOCK_WAIT_SECONDS}"
+fi
 # The deploy outlives this SSH session (see the end); its full output stays here.
 LOG_DIR="${ZENVORA_ADMIN_GATE_LOG_DIR:-$HOME/zenvora-admin-deploy-logs}"
 LOGS_KEPT=20

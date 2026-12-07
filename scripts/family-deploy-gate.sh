@@ -19,6 +19,11 @@ set -euo pipefail
 REPO="${FAMILY_GATE_REPO:-/opt/homelab-infra}"
 LOCK="${FAMILY_GATE_LOCK:-/run/lock/family-deploy.lock}"
 LOCK_WAIT_SECONDS=600
+# Tests only (they prove a held lock refuses, in seconds): the installed copy
+# ignores it (-ef: the same file, whatever path or link reached it).
+if ! [ "${BASH_SOURCE[0]}" -ef /usr/local/sbin/family-deploy-gate ]; then
+  LOCK_WAIT_SECONDS="${FAMILY_GATE_LOCK_WAIT_SECONDS:-$LOCK_WAIT_SECONDS}"
+fi
 # The deploy outlives this SSH session (see the end); its full output stays here.
 LOG_DIR="${FAMILY_GATE_LOG_DIR:-$HOME/family-deploy-logs}"
 LOGS_KEPT=20

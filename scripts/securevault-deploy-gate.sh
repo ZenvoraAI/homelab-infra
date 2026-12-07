@@ -18,6 +18,11 @@ set -euo pipefail
 REPO="${SECUREVAULT_GATE_REPO:-/opt/homelab-infra}"
 LOCK="${SECUREVAULT_GATE_LOCK:-/run/lock/securevault-deploy.lock}"
 LOCK_WAIT_SECONDS=600
+# Tests only (they prove a held lock refuses, in seconds): the installed copy
+# ignores it (-ef: the same file, whatever path or link reached it).
+if ! [ "${BASH_SOURCE[0]}" -ef /usr/local/sbin/securevault-deploy-gate ]; then
+  LOCK_WAIT_SECONDS="${SECUREVAULT_GATE_LOCK_WAIT_SECONDS:-$LOCK_WAIT_SECONDS}"
+fi
 # The deploy outlives this SSH session (see the end); its full output stays here.
 LOG_DIR="${SECUREVAULT_GATE_LOG_DIR:-$HOME/securevault-deploy-logs}"
 LOGS_KEPT=20
