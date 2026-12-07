@@ -41,6 +41,12 @@ STUB
 chmod +x "$BIN/flock" "$BIN/setsid" "$BIN/tail"
 
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
+# The release must be on the app repo's main: the real deploy-provenance
+# against a local stand-in for GitHub (tests/lib/provenance-fixture.sh).
+# shellcheck source=tests/lib/provenance-fixture.sh
+. "$ROOT/tests/lib/provenance-fixture.sh"
+provenance_fixture
+REL="$APP_MAIN"
 g init -q --bare "$TMP/origin.git"
 g clone -q "$TMP/origin.git" "$TMP/seed" 2>/dev/null
 mkdir -p "$TMP/seed/scripts"
@@ -59,6 +65,7 @@ run_gate() { # command [key environment; default: the one the command names]
   local key_env="${2-}"
   [ "$#" -ge 2 ] || case "$1" in deploy-dayandyou-api-staging*) key_env=staging ;; *) key_env=production ;; esac
   env PATH="$BIN:$PATH" SSH_ORIGINAL_COMMAND="$1" DAYANDYOU_GATE_REPO="$TMP/host" \
+    DAYANDYOU_GATE_PROVENANCE="$ROOT/scripts/deploy-provenance.sh" \
     DAYANDYOU_GATE_LOCK="$TMP/lock" DAYANDYOU_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" ${key_env:+"$key_env"} 2>&1
 }
 
@@ -102,7 +109,36 @@ grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end w
 TIP="$(advance three-a)"
 OUT="$(run_gate "deploy-dayandyou-api-staging $REL $TIP")" || fail "the approved staging deploy was refused:\n$OUT"
 [ "$(cat "$TMP/out")" = "deployed staging $REL from $TIP" ] || fail "unexpected staging hand-over: $(cat "$TMP/out")"
-ls "$TMP"/logs/*-staging-111111111111.log >/dev/null 2>&1 || fail "the staging log is not named for its environment"
+ls "$TMP"/logs/*-staging-${REL:0:12}.log >/dev/null 2>&1 || fail "the staging log is not named for its environment"
+
+# Release provenance (review H-1): a release that is not a commit on
+# ZenvoraAI/day-and-you-api main is refused before anything runs, and so is any release
+# while the mirror cannot be fetched (a stale mirror is never trusted).
+TIP="$(advance three-c)"
+for rel in "$APP_FEAT" "$APP_UNKNOWN"; do
+  if OUT="$(run_gate "deploy-dayandyou-api $rel $TIP")"; then fail "release $rel is not on main and must be refused:\n$OUT"; fi
+  grep -q "release $rel is not on ZenvoraAI/day-and-you-api main; not deploying" <<<"$OUT" || fail "expected the not-on-main refusal, got:\n$OUT"
+  [ ! -e "$TMP/out" ] || fail "a release not on main reached the deploy"
+done
+if OUT="$(provenance_unreachable; run_gate "deploy-dayandyou-api $REL $TIP")"; then fail "a failed mirror fetch must refuse:\n$OUT"; fi
+grep -q "cannot confirm .*$REL" <<<"$OUT" || fail "expected the failed-fetch refusal, got:\n$OUT"
+[ ! -e "$TMP/out" ] || fail "a failed mirror fetch reached the deploy"
+OUT="$(run_gate "deploy-dayandyou-api $REL $TIP")" || fail "the main release was refused once the mirror was reachable again:\n$OUT"
+grep -q "$REL is on ZenvoraAI/day-and-you-api main" <<<"$OUT" || fail "the provenance check did not run:\n$OUT"
+
+# Staging deploys any branch's commit -- feat/* and port/* are what it is for --
+# but not one on no branch, and not while the mirror cannot be fetched.
+TIP="$(advance three-d)"
+OUT="$(run_gate "deploy-dayandyou-api-staging $APP_FEAT $TIP")" || fail "staging refused a feat/ commit:\n$OUT"
+[ "$(cat "$TMP/out")" = "deployed staging $APP_FEAT from $TIP" ] || fail "unexpected staging hand-over: $(cat "$TMP/out")"
+grep -q "$APP_FEAT is on ZenvoraAI/day-and-you-api branch feat/x" <<<"$OUT" || fail "staging did not check the branch:\n$OUT"
+rm -f "$TMP/out"
+if OUT="$(run_gate "deploy-dayandyou-api-staging $APP_UNKNOWN $TIP")"; then fail "staging deployed a commit on no branch:\n$OUT"; fi
+grep -q "release $APP_UNKNOWN is on no branch of ZenvoraAI/day-and-you-api; not deploying" <<<"$OUT" || fail "expected the no-branch refusal, got:\n$OUT"
+[ ! -e "$TMP/out" ] || fail "a commit on no branch reached the staging deploy"
+if OUT="$(provenance_unreachable; run_gate "deploy-dayandyou-api-staging $APP_FEAT $TIP")"; then fail "staging must refuse when the mirror cannot be fetched:\n$OUT"; fi
+grep -q "cannot confirm where release $APP_FEAT comes from" <<<"$OUT" || fail "expected the staging failed-fetch refusal, got:\n$OUT"
+[ ! -e "$TMP/out" ] || fail "a failed staging fetch reached the deploy"
 
 # 3b. The deploy's exit code and output reach the client.
 TIP="$(advance three-b)"

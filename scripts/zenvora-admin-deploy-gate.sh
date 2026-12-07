@@ -21,6 +21,8 @@ LOCK_WAIT_SECONDS=600
 # The deploy outlives this SSH session (see the end); its full output stays here.
 LOG_DIR="${ZENVORA_ADMIN_GATE_LOG_DIR:-$HOME/zenvora-admin-deploy-logs}"
 LOGS_KEPT=20
+# Root-owned, outside the checkout, like this gate (README "Release provenance").
+PROVENANCE="${ZENVORA_ADMIN_GATE_PROVENANCE:-/usr/local/sbin/deploy-provenance}"
 
 refuse() { echo "zenvora-admin-deploy-gate: $*" >&2; exit 1; }
 is_sha() { printf '%s' "$1" | grep -Eqx '[0-9a-f]{40}'; }
@@ -41,6 +43,13 @@ is_sha "$homelab_sha" || refuse "homelab sha must be 40 lowercase hex"
 # One zenvora-admin deploy at a time on this host (a second waits, then gives up).
 exec 9>"$LOCK"
 flock -w "$LOCK_WAIT_SECONDS" 9 || refuse "another zenvora-admin deploy held the lock for ${LOCK_WAIT_SECONDS}s"
+
+# The release must be a commit on ZenvoraAI/zenvora-admin main (review H-1); an older main
+# commit passes, so a downgrade stays possible. A failed fetch refuses: a stale
+# mirror is never trusted. The image's own revision label is checked against
+# the release after the pull, in the deploy.
+sudo -n "$PROVENANCE" fetch zenvora-admin || refuse "cannot confirm that release $release_sha is on ZenvoraAI/zenvora-admin main; not deploying"
+sudo -n "$PROVENANCE" check zenvora-admin "$release_sha" || refuse "release $release_sha is not on ZenvoraAI/zenvora-admin main; not deploying"
 
 cd "$REPO"
 [ "$(git symbolic-ref -q --short HEAD || true)" = main ] || refuse "$REPO is not on main"

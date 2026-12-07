@@ -25,6 +25,8 @@ LOCK_WAIT_SECONDS=600
 # The deploy outlives this SSH session (see the end); its full output stays here.
 LOG_DIR="${DAYANDYOU_GATE_LOG_DIR:-$HOME/dayandyou-deploy-logs}"
 LOGS_KEPT=20
+# Root-owned, outside the checkout, like this gate (README "Release provenance").
+PROVENANCE="${DAYANDYOU_GATE_PROVENANCE:-/usr/local/sbin/deploy-provenance}"
 
 refuse() { echo "dayandyou-deploy-gate: $*" >&2; exit 1; }
 is_sha() { printf '%s' "$1" | grep -Eqx '[0-9a-f]{40}'; }
@@ -56,6 +58,19 @@ is_sha "$homelab_sha" || refuse "homelab sha must be 40 lowercase hex"
 # One Day and You API deploy at a time on this host (a second waits, then gives up).
 exec 9>"$LOCK"
 flock -w "$LOCK_WAIT_SECONDS" 9 || refuse "another Day and You API deploy held the lock for ${LOCK_WAIT_SECONDS}s"
+
+# The release must come from ZenvoraAI/day-and-you-api (review H-1): production only from main
+# (an older main commit passes, so a downgrade stays possible), staging from
+# any branch -- feat/* and port/* are what staging is for. A failed fetch
+# refuses: a stale mirror is never trusted. The image's own revision label is
+# checked against the release after the pull, in the deploy.
+if [ "$deploy_env" = production ]; then
+  sudo -n "$PROVENANCE" fetch dayandyou-api || refuse "cannot confirm where release $release_sha comes from; not deploying"
+  sudo -n "$PROVENANCE" check dayandyou-api "$release_sha" || refuse "release $release_sha is not on ZenvoraAI/day-and-you-api main; not deploying"
+else
+  sudo -n "$PROVENANCE" fetch-branches dayandyou-api || refuse "cannot confirm where release $release_sha comes from; not deploying"
+  sudo -n "$PROVENANCE" check-branch dayandyou-api "$release_sha" || refuse "release $release_sha is on no branch of ZenvoraAI/day-and-you-api; not deploying"
+fi
 
 cd "$REPO"
 [ "$(git symbolic-ref -q --short HEAD || true)" = main ] || refuse "$REPO is not on main"

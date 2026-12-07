@@ -40,6 +40,12 @@ STUB
 chmod +x "$BIN/flock" "$BIN/setsid" "$BIN/tail"
 
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
+# The release must be on the app repo's main: the real deploy-provenance
+# against a local stand-in for GitHub (tests/lib/provenance-fixture.sh).
+# shellcheck source=tests/lib/provenance-fixture.sh
+. "$ROOT/tests/lib/provenance-fixture.sh"
+provenance_fixture
+REL="$APP_MAIN"
 g init -q --bare "$TMP/origin.git"
 g clone -q "$TMP/origin.git" "$TMP/seed" 2>/dev/null
 mkdir -p "$TMP/seed/scripts"
@@ -56,6 +62,7 @@ advance() {  # a new commit on origin/main, printed
 run_gate() {
   rm -f "$TMP/out" "$TMP/tail.log"
   env PATH="$BIN:$PATH" SSH_ORIGINAL_COMMAND="$1" ZENVORA_ADMIN_GATE_REPO="$TMP/host" \
+    ZENVORA_ADMIN_GATE_PROVENANCE="$ROOT/scripts/deploy-provenance.sh" \
     ZENVORA_ADMIN_GATE_LOCK="$TMP/lock" ZENVORA_ADMIN_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" 2>&1
 }
 
@@ -86,6 +93,21 @@ if ! grep -qx 'tail fd9 closed' "$TMP/tail.log" || grep -q 'fd9 open' "$TMP/tail
   fail "the log stream must not hold the lock (fd 9):\n$(cat "$TMP/tail.log")"
 fi
 grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end with the deploy (--pid):\n$(cat "$TMP/tail.log")"
+
+# Release provenance (review H-1): a release that is not a commit on
+# ZenvoraAI/zenvora-admin main is refused before anything runs, and so is any release
+# while the mirror cannot be fetched (a stale mirror is never trusted).
+TIP="$(advance three-c)"
+for rel in "$APP_FEAT" "$APP_UNKNOWN"; do
+  if OUT="$(run_gate "deploy-zenvora-admin $rel $TIP")"; then fail "release $rel is not on main and must be refused:\n$OUT"; fi
+  grep -q "release $rel is not on ZenvoraAI/zenvora-admin main; not deploying" <<<"$OUT" || fail "expected the not-on-main refusal, got:\n$OUT"
+  [ ! -e "$TMP/out" ] || fail "a release not on main reached the deploy"
+done
+if OUT="$(provenance_unreachable; run_gate "deploy-zenvora-admin $REL $TIP")"; then fail "a failed mirror fetch must refuse:\n$OUT"; fi
+grep -q "cannot confirm .*$REL" <<<"$OUT" || fail "expected the failed-fetch refusal, got:\n$OUT"
+[ ! -e "$TMP/out" ] || fail "a failed mirror fetch reached the deploy"
+OUT="$(run_gate "deploy-zenvora-admin $REL $TIP")" || fail "the main release was refused once the mirror was reachable again:\n$OUT"
+grep -q "$REL is on ZenvoraAI/zenvora-admin main" <<<"$OUT" || fail "the provenance check did not run:\n$OUT"
 
 # 3b. The deploy's exit code and output reach the client.
 TIP="$(advance three-b)"
