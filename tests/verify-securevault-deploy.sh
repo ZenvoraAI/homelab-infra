@@ -217,7 +217,8 @@ if [ ! -x /usr/bin/pg_dump ] && [ ! -x /bin/pg_dump ]; then
 else
   echo "note: a system pg_dump exists, so the missing-pg_dump case is not exercised here" >&2
 fi
-for pgenv in 'PGHOST=db\nPGOPTIONS=-c x' 'PGHOST=db\nexport PGUSER=x' 'PGPORT=5432\nPGDATABASE=sv\nPGUSER=sv' 'PGHOST=db\nPGUSER=sv' 'PGHOST=db\nPGDATABASE=sv'; do
+FULL='PGHOST=db\nPGDATABASE=sv\nPGUSER=sv'
+for pgenv in "$FULL\nPGOPTIONS=-c x" "$FULL\nPGSERVICE=evil" "$FULL\nexport PGUSER=x" "$FULL\nnoise" 'PGPORT=5432\nPGDATABASE=sv\nPGUSER=sv' 'PGHOST=db\nPGUSER=sv' 'PGHOST=db\nPGDATABASE=sv'; do
   PG_ENV_OUT="$pgenv" run "$PINNED"; refused "pg-env '$pgenv'"
   hasnt "pg-env '$pgenv'" '^pg_dump'; hasnt "pg-env '$pgenv'" '^migrate'; ups_are "pg-env '$pgenv'" ""
 done
@@ -226,11 +227,12 @@ FAIL_RESTORE=1 run "$PINNED"; refused "unreadable dump"; hasnt "unreadable dump"
 grep -q '\.dump$' <<<"$BACKUPS" && fail "an unreadable dump was kept as a backup: $BACKUPS"
 
 # Old dumps are pruned by age (14 days); leftover partials are removed.
-PRE_RUN='mkdir -p "$HOMEDIR/backups/securevault"; touch -t 202001010000 "$HOMEDIR/backups/securevault/securevault-old.dump"; touch "$HOMEDIR/backups/securevault/securevault-recent.dump" "$HOMEDIR/backups/securevault/x.partial"' \
+PRE_RUN='mkdir -p -m 755 "$HOMEDIR/backups/securevault"; touch -t 202001010000 "$HOMEDIR/backups/securevault/securevault-old.dump"; touch "$HOMEDIR/backups/securevault/securevault-recent.dump" "$HOMEDIR/backups/securevault/x.partial"' \
   run "$PINNED"; ok "backup retention"
 grep -qx securevault-old.dump <<<"$BACKUPS" && fail "a 14+ day old dump was kept"
 grep -qx securevault-recent.dump <<<"$BACKUPS" || fail "a recent dump was deleted"
 grep -q '\.partial$' <<<"$BACKUPS" && fail "a leftover partial was kept"
+[ "$(stat -c %a "$HOMEDIR/backups/securevault" 2>/dev/null || stat -f %Lp "$HOMEDIR/backups/securevault")" = 700 ] || fail "an existing backup dir was not made 0700"
 
 # A failed migration stops before anything starts.
 FAIL_MIGRATE=1 run "$PINNED"; refused "failed migration"; ups_are "failed migration" ""
