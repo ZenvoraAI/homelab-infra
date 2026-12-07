@@ -19,8 +19,8 @@ FILTER_CONF="$ROOT/nginx/docker-api-filter/nginx.conf"
 # shellcheck disable=SC2016  # Ruby source; #{...} is Ruby interpolation
 ruby -ryaml -e '
   src = File.read(ARGV[0])
-  # Psych 4 (Ruby 3.1+) refuses the x-logging alias in YAML.load; 2.6 has no unsafe_load.
-  compose = YAML.respond_to?(:unsafe_load) ? YAML.unsafe_load(src) : YAML.load(src)
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  compose = YAML.safe_load(src, aliases: true)
   services = compose.fetch("services")
   networks = compose.fetch("networks", {})
   errors = []
