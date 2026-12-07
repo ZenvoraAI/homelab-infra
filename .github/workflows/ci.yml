@@ -1,0 +1,65 @@
+# Repository checks for every PR to main and every push to main.
+#
+# This repo is PUBLIC, so anyone can open a PR from a fork. The job therefore
+# runs only on a GitHub-hosted runner (free for public repos) and never on the
+# self-hosted iMac runner: a fork PR would otherwise execute its own code on a
+# machine inside the home network. Keep `pull_request` (fork PRs get a
+# read-only token and no secrets); never switch to `pull_request_target`.
+# No secrets are used.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  # A newer push to the same PR supersedes the older run; a main push run
+  # is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tool versions
+        # The runner image normally ships ruby and shellcheck; install from
+        # the Ubuntu archive only if a future image drops one of them.
+        run: |
+          missing=()
+          command -v ruby >/dev/null || missing+=(ruby)
+          command -v shellcheck >/dev/null || missing+=(shellcheck)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends "${missing[@]}"
+          fi
+          bash --version | head -n 1
+          ruby --version
+          openssl version
+          git --version
+          tail --version | head -n 1
+          shellcheck --version
+
+      - name: shellcheck (severity warning)
+        # The tree carries info-level findings (SC1091, SC2015, SC2016) that
+        # are deliberate or harmless; warning and error are enforced.
+        run: git ls-files -z 'scripts/*.sh' 'tests/*.sh' | xargs -0 shellcheck -x -S warning
+
+      - name: tests/verify-*.sh
+        # verify-handoff-env.sh checks .env.example files in the sibling
+        # family-media and aiqiuqi-memorial checkouts. Both repos are private,
+        # and checking them out here would need a token secret that this
+        # public repo's workflow must not hold, so CI skips that one test by
+        # name. Run it on a workstation that has the siblings checked out:
+        #   bash tests/verify-handoff-env.sh
+        run: bash tests/run-all.sh --exclude verify-handoff-env.sh
