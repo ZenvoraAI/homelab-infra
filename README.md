@@ -853,6 +853,10 @@ than the `family-ssm` and `memorial-ssm` users. So:
 | `deploy-family-api-laravel.sh` | The Laravel family-media deploy on the host: whole `api-laravel.env` from `/env/family-media/api` (fail closed), mirror check, env-file shape, pull, preflight, pre-migration dump (root `0700` `/opt/backups/family-media-premigrate`, files `0600` from creation, verified with `pg_restore --list`, 14 days), migration, swap, readiness of both FPM pools, pin, image cleanup. Rolls an unready release back to the pinned one. |
 | `memorial-deploy-gate.sh` | The forced command of the memorial-api deploy key, installed as `/usr/local/sbin/memorial-deploy-gate` (see "Memorial API on Laravel"). Allows only `deploy-memorial-api-laravel <release sha> <homelab sha>`, and only when the homelab sha is origin/main's tip; fast-forwards to it and hands over to the next script. |
 | `deploy-memorial-api-laravel.sh` | The Laravel memorial deploy on the host: whole `api.env` from `/env/aiqiuqi-memorial/api` (fail closed), mirror check, env-file shape, pull, preflight, pre-migration dump, migration, swap of both services, readiness of both FPM pools, pin, prune. Rolls an unready release back to the previous one. |
+| `dayandyou-deploy-gate.sh` | The forced command of the Day and You API deploy key, installed as `/usr/local/sbin/dayandyou-deploy-gate` (see "Day and You API deploys"). Allows only `deploy-dayandyou-api[-staging] <release sha> <homelab sha>`, and only when the homelab sha is origin/main's tip; fast-forwards to it and hands over to the next script. |
+| `deploy-dayandyou-api.sh` | The Day and You API deploy on the host (moved from day-and-you-api `api-deploy.sh`): lock, SSM secrets refresh, preflight, pre-migration backup, one-off migration, up, readiness through FPM and nginx, rollback, staging password-gate probe, staging pin. |
+| `zenvora-admin-deploy-gate.sh` | The forced command of the zenvora-admin deploy key, installed as `/usr/local/sbin/zenvora-admin-deploy-gate` (see "zenvora-admin deploys"). Allows only `deploy-zenvora-admin <release sha> <homelab sha>`, as above. |
+| `deploy-zenvora-admin.sh` | The zenvora-admin deploy on the host (moved from zenvora-admin's `ci.yml` heredoc): pull, data-dir ownership, `.env` tag, up, health check, rollback to the previous tag, 48h prune. |
 | `refresh-zenvora-admin-secrets.sh` | Pulls zenvora-admin's 14 secrets from SSM into its env file: GitHub App credentials, SES SMTP credentials, token-encryption key, whitelisted user ID, plus three tokens for external read-only APIs (a fine-grained GitHub alert-check PAT covering all ZenvoraAI-owned tracked repos, a classic PAT for GHCR package listing since neither GitHub Apps nor fine-grained PATs expose an org-level Packages permission, and a Cloudflare API token scoped to the three onboarded zones for the traffic/security-events panel). Same pattern as the memorial scripts, for the same reason. |
 | `env-to-ssm.sh [--dry-run\|--verify-only] <service\|all>` | Refuses (and `all` skips) the canonical family and memorial files in backup mode. Backs up a whole env file into SSM `/env/<service>` and `/env/<service>-pem` (SecureString, Standard tier), then reads both back and checks the sha256 (see "Env backups in SSM"). Needs an explicit `--profile` or `AWS_PROFILE`. |
 | `ssm-to-env.sh [--target path] [--force [--if-changed] [--keep-one-backup]] [--check-shape] [--print-sha] [--version N] <service>` | Restores an env file from those two parameters (at the versions read first), atomically, after checking the sha256 recorded at backup. Refuses to overwrite a non-empty file without `--force`, and with it keeps a `0600` `.bak-<timestamp>`. `--if-changed` leaves an identical file alone; `--keep-one-backup` prunes older `.bak-<timestamp>` files; `--check-shape` refuses a stored file that is not `KEY=value` before touching the target; `--print-sha` adds the file's sha256 (drills only). `--version` restores an older pair. |
@@ -895,6 +899,10 @@ bash tests/verify-family-api-laravel.sh      # Laravel family FPM only over its 
 bash tests/verify-family-api-origin.sh       # family-api.valtou.com: secret/viewer gate before limit_req, viewer-keyed throttles, only /api/
 bash tests/verify-family-laravel-deploy.sh   # nothing swapped before preflight+dump+migrate; unready release rolled back, never pinned
 bash tests/verify-family-deploy-gate.sh      # the family deploy key runs one command, from the approved homelab main tip only
+bash tests/verify-dayandyou-deploy-gate.sh   # the Day and You deploy key runs two commands (staging, production), from the approved homelab main tip only
+bash tests/verify-dayandyou-api-deploy.sh    # arguments only, no pull, gate lock kept, refresh before docker, backup before migrate, rollback, no secret leaked
+bash tests/verify-zenvora-admin-deploy-gate.sh  # the zenvora-admin deploy key runs one command, from the homelab main tip only
+bash tests/verify-zenvora-admin-deploy.sh    # 40-hex release, no pull, healthy tag persisted, unhealthy one rolled back
 bash tests/verify-family-media-secret-refresh.sh  # the handoff refresh writes only Express's .env, refuses api-laravel.env
 bash tests/verify-zenvora-admin-secret-refresh.sh  # rotation accepts short non-secrets, still refuses short secrets
 bash tests/verify-dayandyou-api-secret-refresh.sh  # exact KEY='value' file, every shape rule refuses, no value echoed
@@ -1384,6 +1392,78 @@ contention. Each command exits 1 when any step failed; the log files
 are the only trace, so read them after the first scheduled run. They are not
 rotated yet (a `logrotate` rule is an open item). Rollback: `crontab -e` and
 delete the `family:sweep` line (and any re-enabled face lines); nothing else depends on them.
+
+## Day and You API deploys
+
+Day and You API deploys (staging and production) come only from
+day-and-you-api's `staging-deploy.yml` and `deploy-prod.yml`, both manual,
+through a deploy key that can do two things -- the same pattern as the
+memorial API's (see "Memorial API on Laravel" for the reasoning and the
+gate's limits, which apply here too). The host side is
+`scripts/deploy-dayandyou-api.sh`; CI sends no script and no variables, only
+the command line. The key's `authorized_keys` line for the deploy user (the
+public half of day-and-you-api's `LIGHTSAIL_SSH_KEY` environment secret; if
+`staging` and `production` hold different keys, one line per key):
+
+```
+restrict,command="/usr/local/sbin/dayandyou-deploy-gate" ssh-ed25519 AAAA… dayandyou-api-deploy
+```
+
+and the gate itself, from a reviewed commit of this repository (re-install it
+whenever `scripts/dayandyou-deploy-gate.sh` changes; the copy in the checkout
+is never run):
+
+```bash
+sudo install -o root -g root -m 0755 scripts/dayandyou-deploy-gate.sh /usr/local/sbin/dayandyou-deploy-gate
+```
+
+The gate accepts only `deploy-dayandyou-api-staging <release sha> <homelab
+sha>` (staging) and `deploy-dayandyou-api <release sha> <homelab sha>`
+(production): the command word is the only way to name the environment. The
+homelab sha is the workflow's `homelab_sha` input, typed by the dispatcher;
+it must be the tip of this repository's `main`. The gate runs
+`scripts/deploy-dayandyou-api.sh <staging|production> <release sha>`
+detached, with its log in `~/dayandyou-deploy-logs/` (newest 20). Its lock is
+`/run/lock/dayandyou-deploy.lock`; the deploy also keeps the API's own
+`~/.dayandyou-api-deploy.lock`, which staging and production share.
+
+Production stays not runnable until the prod services, their env file and
+an image-pins row exist (day-and-you-api `docs/laravel-migration/homelab-changes.md`).
+
+## zenvora-admin deploys
+
+zenvora-admin deploys on every push to its `main` (its `ci.yml` deploy job),
+through a deploy key that can do one thing, as above. The host side is
+`scripts/deploy-zenvora-admin.sh`. The key's `authorized_keys` line for
+`ubuntu` (the public half of zenvora-admin's `DEPLOY_SSH_KEY` secret):
+
+```
+restrict,command="/usr/local/sbin/zenvora-admin-deploy-gate" ssh-ed25519 AAAA… zenvora-admin-deploy
+```
+
+and the gate, from a reviewed commit (re-install it whenever
+`scripts/zenvora-admin-deploy-gate.sh` changes):
+
+```bash
+sudo install -o root -g root -m 0755 scripts/zenvora-admin-deploy-gate.sh /usr/local/sbin/zenvora-admin-deploy-gate
+```
+
+The gate accepts only `deploy-zenvora-admin <release sha> <homelab sha>`.
+Because the deploy is push-triggered, nobody types the homelab sha: the
+deploy job reads `main`'s tip from this (public) repository with `git
+ls-remote` just before it connects, and the gate still requires that sha to
+be the tip when it runs, so a push to this repository in between fails the
+deploy (re-run it) rather than running a commit nobody named. In effect every
+commit on this repository's protected `main` is approved for zenvora-admin
+deploys. The gate runs `scripts/deploy-zenvora-admin.sh <release sha>`
+detached, log in `~ubuntu/zenvora-admin-deploy-logs/` (newest 20), lock
+`/run/lock/zenvora-admin-deploy.lock`.
+
+Each product's gate has its own lock, and every gate fast-forwards the same
+checkout: do not dispatch two products' deploys at the same moment (a
+zenvora-admin push can still coincide with one; the second fast-forward to the
+same tip is a no-op, and a git lock collision fails that deploy, which can be
+re-run).
 
 ## Container hardening
 

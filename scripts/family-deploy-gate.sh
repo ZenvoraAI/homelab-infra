@@ -3,7 +3,8 @@ set -euo pipefail
 
 # The forced command of the family-media-api deploy key (README "Family API on
 # Laravel"). Installed from family-media-api deploy/host/family-deploy-gate.sh
-# (9b023ec), unchanged but for this header. Installed outside the checkout -- root-owned
+# (9b023ec), unchanged but for this header and the log stream (review LOW:
+# `tail --pid`, lock fd closed). Installed outside the checkout -- root-owned
 # /usr/local/sbin/family-deploy-gate -- because it is what decides which
 # checkout runs: a script inside the checkout could be replaced by the very
 # commit it is about to check out.
@@ -61,7 +62,9 @@ mkdir -p "$LOG_DIR"
 log="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${release_sha:0:12}.log"
 setsid bash "$REPO/scripts/deploy-family-api-laravel.sh" "$release_sha" </dev/null >"$log" 2>&1 &
 deploy_pid=$!
-tail -n +1 -f "$log" &
+# The stream must not keep the lock (fd 9) or outlive the deploy: if this gate
+# dies, an orphaned tail would hold the lock for good. --pid ends it with the deploy.
+tail --pid="$deploy_pid" -n +1 -f "$log" 9>&- &
 tail_pid=$!
 rc=0
 wait "$deploy_pid" || rc=$?

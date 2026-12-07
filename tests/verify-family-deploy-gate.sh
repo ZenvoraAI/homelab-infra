@@ -18,7 +18,26 @@ BIN="$TMP/bin"; mkdir -p "$BIN"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/flock"
 # setsid too (util-linux): here it only has to run the command.
 printf '#!/usr/bin/env bash\nexec "$@"\n' >"$BIN/setsid"
-chmod +x "$BIN/flock" "$BIN/setsid"
+# tail: the gate's log stream must not hold the lock (fd 9) and must end with
+# the deploy (--pid), so a dead gate cannot keep the lock. The stub records both
+# for the stream (-f) only; BSD tail (macOS) has no --pid, so there it is
+# dropped before the real tail runs.
+cat >"$BIN/tail" <<'STUB'
+#!/usr/bin/env bash
+args=(); follow=""
+for a in "$@"; do
+  case "$a" in
+    -f) follow=1; args+=("$a") ;;
+    --pid=*) echo "tail $a" >>"$TAIL_LOG"; /usr/bin/tail "--pid=$$" -n 0 /dev/null 2>/dev/null && args+=("$a") ;;
+    *) args+=("$a") ;;
+  esac
+done
+if [ -n "$follow" ]; then
+  if [ -e /dev/fd/9 ]; then echo "tail fd9 open" >>"$TAIL_LOG"; else echo "tail fd9 closed" >>"$TAIL_LOG"; fi
+fi
+exec /usr/bin/tail "${args[@]}"
+STUB
+chmod +x "$BIN/flock" "$BIN/setsid" "$BIN/tail"
 
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
 g init -q --bare "$TMP/origin.git"
@@ -35,9 +54,9 @@ advance() {  # a new commit on origin/main, printed
   g -C "$TMP/seed" rev-parse HEAD
 }
 run_gate() {
-  rm -f "$TMP/out"
+  rm -f "$TMP/out" "$TMP/tail.log"
   env PATH="$BIN:$PATH" SSH_ORIGINAL_COMMAND="$1" FAMILY_GATE_REPO="$TMP/host" \
-    FAMILY_GATE_LOCK="$TMP/lock" FAMILY_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" bash "$GATE" 2>&1
+    FAMILY_GATE_LOCK="$TMP/lock" FAMILY_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" 2>&1
 }
 
 TIP="$(advance two)"
@@ -63,6 +82,10 @@ OUT="$(run_gate "deploy-family-api-laravel $REL $TIP")" || fail "the approved ti
 [ "$(cat "$TMP/out")" = "deployed $REL from $TIP" ] || fail "unexpected hand-over: $(cat "$TMP/out")"
 grep -q 'deploy exited 0' <<<"$OUT" || fail "the gate did not report the deploy's exit:\n$OUT"
 ls "$TMP"/logs/*.log >/dev/null 2>&1 || fail "the deploy's log was not kept"
+if ! grep -qx 'tail fd9 closed' "$TMP/tail.log" || grep -q 'fd9 open' "$TMP/tail.log"; then
+  fail "the log stream must not hold the lock (fd 9):\n$(cat "$TMP/tail.log")"
+fi
+grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end with the deploy (--pid):\n$(cat "$TMP/tail.log")"
 
 # 3b. The deploy's exit code and output reach the client.
 TIP="$(advance three-b)"
