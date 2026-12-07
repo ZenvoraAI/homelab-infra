@@ -37,7 +37,7 @@ run() {  # run <args...>: STATUS and OUT
 ok() { [ "$STATUS" = 0 ] || fail "$1: exit $STATUS\n$OUT"; }
 refused() { [ "$STATUS" != 0 ] || fail "$1: must be refused\n$OUT"; grep -q "${2:-.}" <<<"$OUT" || fail "$1: expected /$2/ in:\n$OUT"; }
 
-# Usage and app allow-list: nothing outside the three apps, no free-form sha.
+# Usage and app allow-list: nothing outside the four apps, no free-form sha.
 for args in "" "fetch" "fetch other" "fetch family extra" "check family" "check family main" \
   "check family ${MAIN:0:12}" "check family ${MAIN}0" "check ../family $MAIN" "push family"; do
   # shellcheck disable=SC2086 # split on purpose: each case is an argv
@@ -64,6 +64,12 @@ run check family "$NEVER"; refused "an unknown commit" 'not a commit of'
 run fetch-branches dayandyou-api; ok "fetch-branches"
 run check dayandyou-api "$FEAT"; refused "a feat/ commit present in the mirror" 'not on ZenvoraAI/day-and-you-api main'
 run check dayandyou-api "$MAIN"; ok "dayandyou-api main"
+# SecureVault: ZenvoraAI/securevault-framework, main only.
+run fetch securevault; ok "securevault fetch"
+run check securevault "$MAIN"; ok "securevault main"
+grep -q "is on ZenvoraAI/securevault-framework main" <<<"$OUT" || fail "securevault: wrong repository:\n$OUT"
+run check securevault "$FEAT"; refused "a securevault feat/ commit" 'not a commit of ZenvoraAI/securevault-framework'
+run fetch-branches securevault; refused "fetch-branches for securevault" 'deploys main only'
 
 # Staging: any branch's commit passes; an unknown or deleted-branch commit does not.
 run check-branch dayandyou-api "$FEAT"; ok "staging feat/ commit"
