@@ -42,6 +42,12 @@ case "${words[0]}" in
   deploy-dayandyou-api-staging) deploy_env=staging ;;
   *) refuse "$usage" ;;
 esac
+# The environment is bound to the key, not chosen by its holder: authorized_keys runs
+# `dayandyou-deploy-gate staging` for the staging key and `... production` for the production
+# key, so the staging key (reachable from feat/* and port/* runs) cannot send the production command.
+key_env="${1:-}"
+case "$key_env" in staging|production) ;; *) refuse "this key is not bound to an environment (forced command needs staging|production)" ;; esac
+[ "$deploy_env" = "$key_env" ] || refuse "this key may deploy $key_env only"
 release_sha="${words[1]}"
 homelab_sha="${words[2]}"
 is_sha "$release_sha" || refuse "release sha must be 40 lowercase hex"

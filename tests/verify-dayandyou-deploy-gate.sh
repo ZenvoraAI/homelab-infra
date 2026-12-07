@@ -54,10 +54,12 @@ advance() {  # a new commit on origin/main, printed
   echo "$1" >"$TMP/seed/f" && g -C "$TMP/seed" add -A && g -C "$TMP/seed" commit -qm "$1" && g -C "$TMP/seed" push -q origin main
   g -C "$TMP/seed" rev-parse HEAD
 }
-run_gate() {
+run_gate() { # command [key environment; default: the one the command names]
   rm -f "$TMP/out" "$TMP/tail.log"
+  local key_env="${2-}"
+  [ "$#" -ge 2 ] || case "$1" in deploy-dayandyou-api-staging*) key_env=staging ;; *) key_env=production ;; esac
   env PATH="$BIN:$PATH" SSH_ORIGINAL_COMMAND="$1" DAYANDYOU_GATE_REPO="$TMP/host" \
-    DAYANDYOU_GATE_LOCK="$TMP/lock" DAYANDYOU_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" 2>&1
+    DAYANDYOU_GATE_LOCK="$TMP/lock" DAYANDYOU_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" ${key_env:+"$key_env"} 2>&1
 }
 
 TIP="$(advance two)"
@@ -82,6 +84,11 @@ grep -q 'approved for' <<<"$OUT" || fail "expected the approved-for explanation,
 [ ! -e "$TMP/out" ] || fail "a stale approval reached the deploy"
 
 # 3. The approved tip: the checkout fast-forwards to it and the deploy runs from it.
+# A key is bound to one environment: the staging key cannot send the production command, and
+# a key without a bound environment runs nothing.
+if OUT="$(run_gate "deploy-dayandyou-api $REL $TIP" staging)"; then fail "the staging key deployed production:\n$OUT"; fi
+if OUT="$(run_gate "deploy-dayandyou-api-staging $REL $TIP" "")"; then fail "an unbound key deployed:\n$OUT"; fi
+[ ! -e "$TMP/out" ] || fail "a refused key ran the deploy"
 OUT="$(run_gate "deploy-dayandyou-api $REL $TIP")" || fail "the approved tip was refused:\n$OUT"
 [ "$(cat "$TMP/out")" = "deployed production $REL from $TIP" ] || fail "unexpected hand-over: $(cat "$TMP/out")"
 grep -q 'deploy exited 0' <<<"$OUT" || fail "the gate did not report the deploy's exit:\n$OUT"

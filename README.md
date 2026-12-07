@@ -1406,7 +1406,8 @@ public half of day-and-you-api's `LIGHTSAIL_SSH_KEY` environment secret; if
 `staging` and `production` hold different keys, one line per key):
 
 ```
-restrict,command="/usr/local/sbin/dayandyou-deploy-gate" ssh-ed25519 AAAA… dayandyou-api-deploy
+restrict,command="/usr/local/sbin/dayandyou-deploy-gate staging" ssh-ed25519 AAAA… dayandyou-api-deploy-staging
+restrict,command="/usr/local/sbin/dayandyou-deploy-gate production" ssh-ed25519 AAAA… dayandyou-api-deploy-production
 ```
 
 and the gate itself, from a reviewed commit of this repository (re-install it
