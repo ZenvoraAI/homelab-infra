@@ -59,7 +59,9 @@ secretlib_refuse_canonical() {
     rel=${canon#"$ENVSSM_SECRETS_ROOT"/}
     case "$1" in
       "$canon"|*/"$rel") ;;
-      *) [ "$1" -ef "$canon" ] || continue ;;
+      *)
+        # shellcheck disable=SC3013 # -ef is in dash, bash and busybox sh; 0.9 flags it, 0.10+ does not
+        [ "$1" -ef "$canon" ] || continue ;;
     esac
     echo "$(basename -- "$0"): $1 comes from SSM /env (README \"Env files from SSM\"); per-key refreshes no longer write it -- use scripts/env-edit.sh. Nothing fetched or written." >&2
     exit 1

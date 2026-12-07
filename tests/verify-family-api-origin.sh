@@ -120,7 +120,9 @@ grep -qE '^[[:space:]]*map_hash_bucket_size[[:space:]]+(128|256);' <<<"$(code "$
 
 # --- compose: the secret dir reaches nginx only, read-only ----------------------
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  services = YAML.load(File.read(ENV.fetch("COMPOSE"))).fetch("services")
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  services = YAML.safe_load(src, aliases: true).fetch("services")
   mounts = Array(services.dig("nginx", "volumes")).map(&:to_s)
   abort "FAIL: nginx must mount /opt/secrets/family-media-origin:/etc/nginx/family-secrets:ro" unless mounts.include?("/opt/secrets/family-media-origin:/etc/nginx/family-secrets:ro")
   abort "FAIL: nginx must mount the family FastCGI include dir read-only" unless mounts.include?("./nginx/family:/etc/nginx/family:ro")

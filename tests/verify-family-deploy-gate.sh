@@ -18,9 +18,34 @@ BIN="$TMP/bin"; mkdir -p "$BIN"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/flock"
 # setsid too (util-linux): here it only has to run the command.
 printf '#!/usr/bin/env bash\nexec "$@"\n' >"$BIN/setsid"
-chmod +x "$BIN/flock" "$BIN/setsid"
+# tail: the gate's log stream must not hold the lock (fd 9) and must end with
+# the deploy (--pid), so a dead gate cannot keep the lock. The stub records both
+# for the stream (-f) only; BSD tail (macOS) has no --pid, so there it is
+# dropped before the real tail runs.
+cat >"$BIN/tail" <<'STUB'
+#!/usr/bin/env bash
+args=(); follow=""
+for a in "$@"; do
+  case "$a" in
+    -f) follow=1; args+=("$a") ;;
+    --pid=*) echo "tail $a" >>"$TAIL_LOG"; /usr/bin/tail "--pid=$$" -n 0 /dev/null 2>/dev/null && args+=("$a") ;;
+    *) args+=("$a") ;;
+  esac
+done
+if [ -n "$follow" ]; then
+  if [ -e /dev/fd/9 ]; then echo "tail fd9 open" >>"$TAIL_LOG"; else echo "tail fd9 closed" >>"$TAIL_LOG"; fi
+fi
+exec /usr/bin/tail "${args[@]}"
+STUB
+chmod +x "$BIN/flock" "$BIN/setsid" "$BIN/tail"
 
 g() { git -c user.email=t@example.invalid -c user.name=t -c init.defaultBranch=main "$@"; }
+# The release must be on the app repo's main: the real deploy-provenance
+# against a local stand-in for GitHub (tests/lib/provenance-fixture.sh).
+# shellcheck source=tests/lib/provenance-fixture.sh
+. "$ROOT/tests/lib/provenance-fixture.sh"
+provenance_fixture
+REL="$APP_MAIN"
 g init -q --bare "$TMP/origin.git"
 g clone -q "$TMP/origin.git" "$TMP/seed" 2>/dev/null
 mkdir -p "$TMP/seed/scripts"
@@ -35,9 +60,10 @@ advance() {  # a new commit on origin/main, printed
   g -C "$TMP/seed" rev-parse HEAD
 }
 run_gate() {
-  rm -f "$TMP/out"
+  rm -f "$TMP/out" "$TMP/tail.log"
   env PATH="$BIN:$PATH" SSH_ORIGINAL_COMMAND="$1" FAMILY_GATE_REPO="$TMP/host" \
-    FAMILY_GATE_LOCK="$TMP/lock" FAMILY_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" bash "$GATE" 2>&1
+    FAMILY_GATE_PROVENANCE="$ROOT/scripts/deploy-provenance.sh" \
+    FAMILY_GATE_LOCK="$TMP/lock" FAMILY_GATE_LOG_DIR="$TMP/logs" GATE_OUT="$TMP/out" TAIL_LOG="$TMP/tail.log" bash "$GATE" 2>&1
 }
 
 TIP="$(advance two)"
@@ -63,6 +89,25 @@ OUT="$(run_gate "deploy-family-api-laravel $REL $TIP")" || fail "the approved ti
 [ "$(cat "$TMP/out")" = "deployed $REL from $TIP" ] || fail "unexpected hand-over: $(cat "$TMP/out")"
 grep -q 'deploy exited 0' <<<"$OUT" || fail "the gate did not report the deploy's exit:\n$OUT"
 ls "$TMP"/logs/*.log >/dev/null 2>&1 || fail "the deploy's log was not kept"
+if ! grep -qx 'tail fd9 closed' "$TMP/tail.log" || grep -q 'fd9 open' "$TMP/tail.log"; then
+  fail "the log stream must not hold the lock (fd 9):\n$(cat "$TMP/tail.log")"
+fi
+grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end with the deploy (--pid):\n$(cat "$TMP/tail.log")"
+
+# Release provenance (review H-1): a release that is not a commit on
+# ZenvoraAI/family-media-api main is refused before anything runs, and so is any release
+# while the mirror cannot be fetched (a stale mirror is never trusted).
+TIP="$(advance three-c)"
+for rel in "$APP_FEAT" "$APP_UNKNOWN"; do
+  if OUT="$(run_gate "deploy-family-api-laravel $rel $TIP")"; then fail "release $rel is not on main and must be refused:\n$OUT"; fi
+  grep -q "release $rel is not on ZenvoraAI/family-media-api main; not deploying" <<<"$OUT" || fail "expected the not-on-main refusal, got:\n$OUT"
+  [ ! -e "$TMP/out" ] || fail "a release not on main reached the deploy"
+done
+if OUT="$(provenance_unreachable; run_gate "deploy-family-api-laravel $REL $TIP")"; then fail "a failed mirror fetch must refuse:\n$OUT"; fi
+grep -q "cannot confirm .*$REL" <<<"$OUT" || fail "expected the failed-fetch refusal, got:\n$OUT"
+[ ! -e "$TMP/out" ] || fail "a failed mirror fetch reached the deploy"
+OUT="$(run_gate "deploy-family-api-laravel $REL $TIP")" || fail "the main release was refused once the mirror was reachable again:\n$OUT"
+grep -q "$REL is on ZenvoraAI/family-media-api main" <<<"$OUT" || fail "the provenance check did not run:\n$OUT"
 
 # 3b. The deploy's exit code and output reach the client.
 TIP="$(advance three-b)"

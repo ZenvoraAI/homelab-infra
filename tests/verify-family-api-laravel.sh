@@ -25,7 +25,9 @@ fail() { printf 'FAIL: %b\n' "$*" >&2; exit 1; }
 # --- compose -------------------------------------------------------------------
 # shellcheck disable=SC2016  # Ruby source; #{...} is Ruby interpolation
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  doc = YAML.load(File.read(ENV.fetch("COMPOSE")))
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  doc = YAML.safe_load(src, aliases: true)
   services = doc.fetch("services")
   errors = []
   api = services["family-api-laravel"]

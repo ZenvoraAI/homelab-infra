@@ -127,7 +127,9 @@ grep -qE '^[[:space:]]*map_hash_bucket_size[[:space:]]+(128|256);' <<<"$(code "$
 
 # shellcheck disable=SC2016  # Ruby source
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  services = YAML.load(File.read(ENV.fetch("COMPOSE"))).fetch("services")
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  services = YAML.safe_load(src, aliases: true).fetch("services")
   errors = []
   mounts = ->(name) { Array(services.dig(name, "volumes")).map(&:to_s) }
   services.each do |name, _|

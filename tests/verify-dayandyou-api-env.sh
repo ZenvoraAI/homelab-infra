@@ -29,7 +29,7 @@ keys="$(sed -nE 's/^(REQUIRED_KEYS|STAGING_ONLY_KEYS|OPTIONAL_GROUP_KEYS)="([^"]
 # shellcheck disable=SC2016  # Ruby source
 COMPOSE="$COMPOSE" KEYS="$keys" ruby -ryaml -e '
   src = File.read(ENV.fetch("COMPOSE"))
-  doc = YAML.respond_to?(:unsafe_load) ? YAML.unsafe_load(src) : YAML.load(src)
+  doc = YAML.safe_load(src, aliases: true)
   services = doc.fetch("services")
   keys = ENV.fetch("KEYS").split
   file = "/opt/secrets/dayandyou-api/staging.env"

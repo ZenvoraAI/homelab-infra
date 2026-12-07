@@ -13,7 +13,8 @@ set -euo pipefail
 #
 #   deploy-family-api-laravel.sh <release sha>
 #
-# Order: env file from SSM -> env-file shape -> pull -> preflight (config, database,
+# Order: env file from SSM -> env-file shape -> pull -> image revision and
+# digest -> preflight (config, database,
 # handoff key; nothing running is touched yet) -> pre-migration dump ->
 # migrate -> swap -> readiness of both FPM pools -> pin as known-good -> prune.
 # A failure after the swap restores the previous release (the migration
@@ -88,6 +89,13 @@ printf '%s' "$DATABASE_NAME" | grep -Eqx '[A-Za-z0-9_]+' || die "DATABASE_URL in
 # the readiness gate below has passed.
 export FAMILY_API_LARAVEL_TAG="$RELEASE_SHA"
 docker compose pull "$API" 2>&1 | redact
+# homelab: the pulled image must be labelled with this release (the gate has
+# checked that the release is on main); from here on it runs, and is pinned,
+# by digest, so a tag re-pushed meanwhile changes nothing (README "Release provenance").
+RELEASE_DIGEST="$(scripts/image-revision.sh "$IMAGE_REPO" "$RELEASE_SHA")" \
+  || die "image $IMAGE_REPO:$RELEASE_SHA is not release $RELEASE_SHA; nothing was changed"
+RELEASE_REF="$RELEASE_SHA@$RELEASE_DIGEST"
+export FAMILY_API_LARAVEL_TAG="$RELEASE_REF"
 
 # Config (BootGuard), database reachability and the handoff key, in a one-off
 # container of the new image, before anything running is touched. Pending
@@ -181,8 +189,8 @@ say "release $RELEASE_SHA ready (database reachable on both pools)"
 
 # --- record ----------------------------------------------------------------------
 # Serving already, so a failure here fails the job without a rollback.
-scripts/image-pins.sh promote "$API" "$RELEASE_SHA" \
-  || die "$RELEASE_SHA is serving but its pin was not recorded; run: cd /opt/homelab-infra && scripts/image-pins.sh promote $API $RELEASE_SHA"
+scripts/image-pins.sh promote "$API" "$RELEASE_REF" \
+  || die "$RELEASE_SHA is serving but its pin was not recorded; run: cd /opt/homelab-infra && scripts/image-pins.sh promote $API $RELEASE_REF"
 
 # Best-effort: keep this release and the one it replaced (a hand rollback
 # needs no pull). `image rm` without -f refuses an image a container uses.

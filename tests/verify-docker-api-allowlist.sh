@@ -18,7 +18,9 @@ FILTER_CONF="$ROOT/nginx/docker-api-filter/nginx.conf"
 
 # shellcheck disable=SC2016  # Ruby source; #{...} is Ruby interpolation
 ruby -ryaml -e '
-  compose = YAML.load_file(ARGV[0])
+  src = File.read(ARGV[0])
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  compose = YAML.safe_load(src, aliases: true)
   services = compose.fetch("services")
   networks = compose.fetch("networks", {})
   errors = []

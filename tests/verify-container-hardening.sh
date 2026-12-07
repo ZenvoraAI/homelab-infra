@@ -29,7 +29,9 @@ COMPOSE="${COMPOSE_FILE_UNDER_TEST:-$ROOT/docker-compose.yml}"
 
 # shellcheck disable=SC2016  # Ruby source; #{...} is Ruby interpolation
 COMPOSE="$COMPOSE" ruby -ryaml -e '
-  doc = YAML.load(File.read(ENV.fetch("COMPOSE")))  # system ruby 2.6: aliases allowed by default
+  src = File.read(ENV.fetch("COMPOSE"))
+  # Plain data only; aliases: true for the x-logging anchor (Psych 3.1+, so Ruby 2.6 and 3.x).
+  doc = YAML.safe_load(src, aliases: true)
   services = doc.fetch("services")
   errors = []
   non_root_apps = %w[securevault-api securevault-scheduler dayandyou-api-staging dayandyou-api-scheduler-staging memorial-api-laravel memorial-api-laravel-scheduler family-api-laravel zenvora-admin]

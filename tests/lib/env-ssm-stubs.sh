@@ -46,6 +46,14 @@ echo "image-pins.sh $*" >>"$CALLS"
 case "$1" in get) echo "$STUB_PIN" ;; esac
 STUB
 
+# The pulled image's revision and digest are tested in the deploys' own tests;
+# here it is the release, with a fixed digest.
+cat >"$REPO/scripts/image-revision.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "image-revision.sh $*" >>"$CALLS"
+echo "sha256:$(printf '%064d' 9)"
+STUB
+
 cat >"$BIN/aws" <<'STUB'
 #!/usr/bin/env bash
 set -u
@@ -140,8 +148,9 @@ cat >"$BIN/docker" <<'STUB'
 echo "docker $* [tag=${FAMILY_API_LARAVEL_TAG:-}${MEMORIAL_API_LARAVEL_TAG:-}]" >>"$CALLS"
 case "$*" in
   "compose up -d"*)
-    # STUB_UP_FAIL_TAG: bringing up that tag fails (a failed swap).
-    [ -z "${STUB_UP_FAIL_TAG:-}" ] || [ "${FAMILY_API_LARAVEL_TAG:-}${MEMORIAL_API_LARAVEL_TAG:-}" != "$STUB_UP_FAIL_TAG" ] || exit 1 ;;
+    # STUB_UP_FAIL_TAG: bringing up that tag (with or without @digest) fails (a failed swap).
+    tag="${FAMILY_API_LARAVEL_TAG:-}${MEMORIAL_API_LARAVEL_TAG:-}"
+    [ -z "${STUB_UP_FAIL_TAG:-}" ] || [ "${tag%%@*}" != "$STUB_UP_FAIL_TAG" ] || exit 1 ;;
   "compose ps -q --status running"*) [ "${STUB_READY:-1}" = 1 ] && echo sched-id ;;
   *fcgi-probe.sh*) [ "${STUB_READY:-1}" = 1 ]; exit ;;
 esac

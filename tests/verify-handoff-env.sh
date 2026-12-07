@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Documentation contract test for the cross-product RS256 handoff env vars
 # (Plan 2026-09-19 Task 16 + Task 24). The runtime check lives at boot in
-# memorial's readEnv() (the all-or-nothing gate over the six MEMORIAL_*
-# vars); this file is the *offline* sibling that keeps each repo's
+# memorial-api's app/Support/BootGuard.php (the all-or-nothing gate over the
+# six MEMORIAL_* vars); this file is the *offline* sibling that keeps each repo's
 # `.env.example` honest about which handoff vars the deploy actually
 # needs. A drift here (someone deletes an entry, or renames it in code
 # but not in the example) is exactly the kind of thing that surfaces as
@@ -20,12 +20,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Resolved against the homelab-infra checkout — both product repos sit
-# as siblings. memorial's example env file lives at the repo root, NOT
-# under apps/api (Task 16 confirmed that shared convention); family-
-# media's lives under apps/api, matching the existing app layout.
-FM_DOC="$ROOT/../family-media/apps/api/.env.example"
-MEMORIAL_DOC="$ROOT/../aiqiuqi-memorial/.env.example"
+# Resolved against the homelab-infra checkout: both API repos sit as
+# siblings, each with .env.example at its root. These are the Laravel APIs
+# the host runs (family-api-laravel, memorial-api-laravel); the old
+# family-media/apps/api and aiqiuqi-memorial Express APIs are deleted.
+# Both repos are private, so CI excludes this test (see README "CI").
+FM_DOC="$ROOT/../family-media-api/.env.example"
+MEMORIAL_DOC="$ROOT/../memorial-api/.env.example"
 
 # family-media's API only needs the signing material now: the handoff target
 # and audience come from the per-person MemorialPerson row, so
@@ -53,8 +54,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # Anchor both files BEFORE running any grep, so a missing path produces
 # a clear FAIL instead of a cascade of grep "No such file" errors that
 # don't name the wrong path.
-[ -f "$FM_DOC" ] || fail "$FM_DOC not found (family-media .env.example must document the 2 handoff vars)"
-[ -f "$MEMORIAL_DOC" ] || fail "$MEMORIAL_DOC not found (memorial .env.example must document the 6 handoff vars)"
+[ -f "$FM_DOC" ] || fail "$FM_DOC not found (family-media-api .env.example must document the 2 handoff vars)"
+[ -f "$MEMORIAL_DOC" ] || fail "$MEMORIAL_DOC not found (memorial-api .env.example must document the 6 handoff vars)"
 
 # check_vars <file> <var...> — every var must appear at the start of a
 # line in <file>. A substring match (grep without ^) would accept e.g.
