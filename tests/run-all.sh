@@ -30,6 +30,12 @@ is_excluded() {
 }
 
 for skip in ${excluded[@]+"${excluded[@]}"}; do
+  # A bare test name only: a path (../x, tests/verify-a.sh) could name a file outside the set.
+  case "$skip" in
+    */*|.*) echo "ERROR: --exclude $skip: give a bare verify-*.sh name, not a path" >&2; exit 2 ;;
+    verify-*.sh) ;;
+    *) echo "ERROR: --exclude $skip: only verify-*.sh names can be excluded" >&2; exit 2 ;;
+  esac
   [ -f "$ROOT/tests/$skip" ] || { echo "ERROR: --exclude $skip matches no file in tests/" >&2; exit 2; }
 done
 
