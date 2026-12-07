@@ -933,8 +933,10 @@ to `main`, on a GitHub-hosted `ubuntu-latest` runner (never the self-hosted
 iMac runner: this repo is public, so fork PRs must not run on a home machine).
 It runs `shellcheck -x -S warning` over `scripts/` and `tests/`, then
 `tests/run-all.sh` with one exclusion: `verify-handoff-env.sh` reads the
-private `family-media` and `aiqiuqi-memorial` sibling checkouts, which CI
-cannot check out without a token, so run that one locally. The runner has
+`.env.example` of the private `family-media-api` and `memorial-api` repos,
+which CI cannot check out without a token. Run it on a workstation with both
+cloned next to this checkout (`../family-media-api`, `../memorial-api`):
+`bash tests/verify-handoff-env.sh`. The runner has
 bash 5, GNU coreutils and Ruby 3.x; a test that passes only with macOS tools
 or Ruby 2.6 fails there.
 

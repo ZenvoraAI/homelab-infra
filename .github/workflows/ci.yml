@@ -56,10 +56,11 @@ jobs:
         run: git ls-files -z 'scripts/*.sh' 'tests/*.sh' | xargs -0 shellcheck -x -S warning
 
       - name: tests/verify-*.sh
-        # verify-handoff-env.sh checks .env.example files in the sibling
-        # family-media and aiqiuqi-memorial checkouts. Both repos are private,
+        # verify-handoff-env.sh checks .env.example in the sibling
+        # family-media-api and memorial-api checkouts. Both repos are private,
         # and checking them out here would need a token secret that this
         # public repo's workflow must not hold, so CI skips that one test by
-        # name. Run it on a workstation that has the siblings checked out:
+        # name. Run it on a workstation with ../family-media-api and
+        # ../memorial-api cloned next to this checkout:
         #   bash tests/verify-handoff-env.sh
         run: bash tests/run-all.sh --exclude verify-handoff-env.sh
