@@ -41,7 +41,8 @@ repo_for() {
     family) echo ZenvoraAI/family-media-api ;;
     zenvora-admin) echo ZenvoraAI/zenvora-admin ;;
     dayandyou-api) echo ZenvoraAI/day-and-you-api ;;
-    *) refuse "unknown app '$1' (family, zenvora-admin, dayandyou-api)" ;;
+    securevault) echo ZenvoraAI/securevault-framework ;;
+    *) refuse "unknown app '$1' (family, zenvora-admin, dayandyou-api, securevault)" ;;
   esac
 }
 

@@ -857,8 +857,10 @@ than the `family-ssm` and `memorial-ssm` users. So:
 | `deploy-dayandyou-api.sh` | The Day and You API deploy on the host (moved from day-and-you-api `api-deploy.sh`): lock, SSM secrets refresh, preflight, pre-migration backup, one-off migration, up, readiness through FPM and nginx, rollback, staging password-gate probe, staging pin. |
 | `zenvora-admin-deploy-gate.sh` | The forced command of the zenvora-admin deploy key, installed as `/usr/local/sbin/zenvora-admin-deploy-gate` (see "zenvora-admin deploys"). Allows only `deploy-zenvora-admin <release sha> <homelab sha>`, as above. |
 | `deploy-zenvora-admin.sh` | The zenvora-admin deploy on the host (moved from zenvora-admin's `ci.yml` heredoc): pull, data-dir ownership, `.env` tag, up, health check, rollback to the previous tag, 48h prune. |
+| `securevault-deploy-gate.sh` | The forced command of the SecureVault backend deploy key, installed as `/usr/local/sbin/securevault-deploy-gate` (see "SecureVault deploys"). Allows only `deploy-securevault <release sha> <homelab sha>`, as above. |
+| `deploy-securevault.sh` | The SecureVault API deploy on the host (moved from securevault-framework's `deploy.yml` ssh script): SSM secrets refresh, pull, revision label and digest, preflight, pre-migration `pg_dump` (verified with `pg_restore --list`, 14 days), `securevault:migrate`, up, `/readyz`, promote, 48h prune; rolls an unready release back to the running SHA-tagged image. |
 | `deploy-provenance.sh` | Installed root-owned as `/usr/local/sbin/deploy-provenance`; the gates run it with `sudo -n` (see "Release provenance"). `fetch <app>` / `check <app> <sha>`: the release must be on the app repository's `main` (tip or ancestor), checked against a bare mirror fetched with a read-only deploy key; fails closed when the fetch fails. `fetch-branches` / `check-branch`: any branch, for Day and You staging only. |
-| `image-revision.sh <repository> <sha>` | Run by the family-media, zenvora-admin and Day and You deploys after the pull: refuses an image whose `org.opencontainers.image.revision` label is not the release, or that has no registry digest; prints the digest the deploy then runs and pins. |
+| `image-revision.sh <repository> <sha>` | Run by the family-media, zenvora-admin, Day and You and SecureVault deploys after the pull: refuses an image whose `org.opencontainers.image.revision` label is not the release, or that has no registry digest; prints the digest the deploy then runs and pins. |
 | `refresh-zenvora-admin-secrets.sh` | Pulls zenvora-admin's 14 secrets from SSM into its env file: GitHub App credentials, SES SMTP credentials, token-encryption key, whitelisted user ID, plus three tokens for external read-only APIs (a fine-grained GitHub alert-check PAT covering all ZenvoraAI-owned tracked repos, a classic PAT for GHCR package listing since neither GitHub Apps nor fine-grained PATs expose an org-level Packages permission, and a Cloudflare API token scoped to the three onboarded zones for the traffic/security-events panel). Same pattern as the memorial scripts, for the same reason. |
 | `env-to-ssm.sh [--dry-run\|--verify-only] <service\|all>` | Refuses (and `all` skips) the canonical family and memorial files in backup mode. Backs up a whole env file into SSM `/env/<service>` and `/env/<service>-pem` (SecureString, Standard tier), then reads both back and checks the sha256 (see "Env backups in SSM"). Needs an explicit `--profile` or `AWS_PROFILE`. |
 | `ssm-to-env.sh [--target path] [--force [--if-changed] [--keep-one-backup]] [--check-shape] [--print-sha] [--version N] <service>` | Restores an env file from those two parameters (at the versions read first), atomically, after checking the sha256 recorded at backup. Refuses to overwrite a non-empty file without `--force`, and with it keeps a `0600` `.bak-<timestamp>`. `--if-changed` leaves an identical file alone; `--keep-one-backup` prunes older `.bak-<timestamp>` files; `--check-shape` refuses a stored file that is not `KEY=value` before touching the target; `--print-sha` adds the file's sha256 (drills only). `--version` restores an older pair. |
@@ -905,6 +907,8 @@ bash tests/verify-dayandyou-deploy-gate.sh   # the Day and You deploy key runs t
 bash tests/verify-dayandyou-api-deploy.sh    # arguments only, no pull, gate lock kept, refresh before docker, backup before migrate, rollback, no secret leaked
 bash tests/verify-zenvora-admin-deploy-gate.sh  # the zenvora-admin deploy key runs one command, from the homelab main tip only
 bash tests/verify-zenvora-admin-deploy.sh    # 40-hex release, no pull, healthy tag persisted, unhealthy one rolled back
+bash tests/verify-securevault-deploy-gate.sh  # the SecureVault deploy key runs one command, main releases only, from the homelab main tip only
+bash tests/verify-securevault-deploy.sh      # refresh first, labelled release by digest, backup before securevault:migrate, rollback to the running SHA image
 bash tests/verify-deploy-provenance.sh       # only main (or older main) commits pass; staging any branch; a failed fetch or rewritten main refuses
 bash tests/verify-family-media-secret-refresh.sh  # the handoff refresh writes only Express's .env, refuses api-laravel.env
 bash tests/verify-zenvora-admin-secret-refresh.sh  # rotation accepts short non-secrets, still refuses short secrets
@@ -1110,9 +1114,10 @@ dayandyou-api-scheduler-staging`). The one previous file is kept as
 ## SecureVault env file
 
 SecureVault's settings and secrets live in SSM as SecureStrings under
-`/securevault/prod/<KEY>`; SecureVault's backend deploy runs
-`sudo -n /opt/homelab-infra/scripts/refresh-securevault-secrets.sh` right
-after its `git pull`, and on any refusal stops before the image pull, the
+`/securevault/prod/<KEY>`; SecureVault's backend deploy
+(`scripts/deploy-securevault.sh`, see "SecureVault deploys") runs
+`sudo -n /opt/homelab-infra/scripts/refresh-securevault-secrets.sh` first,
+and on any refusal stops before the image pull, the
 preflight, the backup and the migration, with the old file untouched. The key
 list and rules are in the script header. No app secret passes through GitHub
 Actions.
@@ -1483,6 +1488,78 @@ zenvora-admin push can still coincide with one; the second fast-forward to the
 same tip is a no-op, and a git lock collision fails that deploy, which can be
 re-run).
 
+## SecureVault deploys
+
+SecureVault's backend deploys come only from securevault-framework's
+`deploy.yml` (manual, `deploy_backend`), on the self-hosted iMac runners,
+through a deploy key that can do one thing, as above. The host side is
+`scripts/deploy-securevault.sh`; CI sends no script and no variables, only the
+command line. The key's `authorized_keys` line for `ubuntu` (the public half
+of securevault-framework's `DEPLOY_SSH_KEY` secret in its `production`
+environment):
+
+```
+restrict,command="/usr/local/sbin/securevault-deploy-gate" ssh-ed25519 AAAA… securevault-deploy
+```
+
+and the gate, from a reviewed commit (re-install it whenever
+`scripts/securevault-deploy-gate.sh` changes):
+
+```bash
+sudo install -o root -g root -m 0755 scripts/securevault-deploy-gate.sh /usr/local/sbin/securevault-deploy-gate
+```
+
+The gate accepts only `deploy-securevault <release sha> <homelab sha>`. The
+release must be on securevault-framework `main` (`deploy-provenance check
+securevault`, "Release provenance"); the homelab sha is the workflow's
+`homelab_sha` input, typed by the dispatcher, and must be the tip of this
+repository's `main`. The gate runs `scripts/deploy-securevault.sh <release
+sha>` detached, log in `~ubuntu/securevault-deploy-logs/` (newest 20), lock
+`/run/lock/securevault-deploy.lock`. Pre-migration dumps stay where they were,
+`~ubuntu/backups/securevault/` (0700, 14 days).
+
+**EXTENSION_SIGNIN_REQUIRED** is a host setting, not a repository variable:
+one line in this checkout's gitignored `.env`,
+`SECUREVAULT_EXTENSION_SIGNIN_REQUIRED=1`, makes the preflight fail the deploy
+when extension sign-in is broken; `0` or no line only warns (what an unset
+repository variable did). Anything else refuses the deploy before it starts.
+The deploy key cannot change it.
+
+**Rollback.** Never `migrate:rollback`: migrations are forward-only, and the
+dump taken right before `securevault:migrate` is the only way back for the
+schema. Three paths, none of them weakening the label check for new releases:
+
+1. *Automatic, in the deploy.* When the new release does not pass `/readyz`,
+   the deploy starts the image the container was running before, by its exact
+   ref (`<sha>` or `<sha>@sha256:<digest>` of `securevault-api-laravel`),
+   re-probes it, and fails. That image is not label-checked: it is already
+   on the host and already ran. So the first deploy through the gate can fall
+   back to the unlabelled 919b356 image. The migration stays applied (the
+   old code must tolerate the new schema, as before), nothing is promoted, and
+   `.env` still names the last known-good release.
+2. *A revert on `main`.* The normal way back from a release that is live and
+   bad: revert it on securevault-framework `main` and deploy the revert like
+   any release. The revert is built with the label, so it passes the gate.
+   Redeploying an *older* `main` commit also passes provenance, but its image
+   has the label only if it was built after the label was added (anything up
+   to and including 919b356 has none and is refused).
+3. *By hand on the host*, for an image the gate refuses (an unlabelled one):
+
+   ```bash
+   cd /opt/homelab-infra
+   scripts/image-pins.sh get securevault-api                        # what is pinned now
+   scripts/image-pins.sh rollback securevault-api <bad sha>         # re-pin the previous known-good
+   docker compose up -d --no-deps securevault-api securevault-scheduler
+   docker compose exec -T securevault-api /usr/local/share/securevault/docker/fcgi-probe.sh /readyz
+   ```
+
+   If the schema must go back too, restore the dump named in the deploy log
+   (`Pre-migration backup: …`) with `pg_restore` before starting the old
+   image; that is a data decision, never automatic.
+
+The full rollout (keys, GitHub environment, first deploy, smoke checks) is
+`docs/securevault-deploy-runbook.md`.
+
 ## Release provenance
 
 The deploy keys name a release by its commit sha. Before H-1 (review
@@ -1519,6 +1596,7 @@ container:
    | `family` | ZenvoraAI/family-media-api | `family-deploy-gate` |
    | `zenvora-admin` | ZenvoraAI/zenvora-admin | `zenvora-admin-deploy-gate` |
    | `dayandyou-api` | ZenvoraAI/day-and-you-api | `dayandyou-deploy-gate` (production: main; staging: any branch) |
+| `securevault` | ZenvoraAI/securevault-framework | `securevault-deploy-gate` |
 
 2. **The pulled image is that release** (the deploy, right after `docker
    compose pull`). `scripts/image-revision.sh <repository> <sha>` refuses unless
@@ -1533,6 +1611,8 @@ container:
      (`set_tag`), and up runs it.
    - Day and You: preflight, migrate and up run by digest; staging promotes
      `<sha>@<digest>`.
+   - SecureVault: preflight, pg-env, migrate and up run by digest;
+     `image-pins.sh promote securevault-api <sha>@<digest>`.
 
 **Rollback.** An older `main` commit passes `check` by design, so a downgrade
 by redeploying an earlier `main` release stays possible. One limit: an image
@@ -1543,10 +1623,11 @@ automatic rollback (to the pinned or running image), and by hand
 `scripts/image-pins.sh rollback <service> <bad value>` then `docker compose
 up -d --no-deps <service>` (family-media, Day and You staging), or editing
 `ZENVORA_ADMIN_TAG` in `.env` and `docker compose up -d zenvora-admin`.
+SecureVault's are spelled out in "SecureVault deploys" (rollback).
 
 What this does not cover: anyone who can push to an app repository's `main`
-(branch protection decides that), and the memorial and SecureVault deploys,
-which are not wired to it.
+(branch protection decides that), and the memorial deploy, which is not
+wired to it.
 
 ### Setting up the mirrors and deploy keys (host and GitHub)
 
