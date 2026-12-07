@@ -857,6 +857,8 @@ than the `family-ssm` and `memorial-ssm` users. So:
 | `deploy-dayandyou-api.sh` | The Day and You API deploy on the host (moved from day-and-you-api `api-deploy.sh`): lock, SSM secrets refresh, preflight, pre-migration backup, one-off migration, up, readiness through FPM and nginx, rollback, staging password-gate probe, staging pin. |
 | `zenvora-admin-deploy-gate.sh` | The forced command of the zenvora-admin deploy key, installed as `/usr/local/sbin/zenvora-admin-deploy-gate` (see "zenvora-admin deploys"). Allows only `deploy-zenvora-admin <release sha> <homelab sha>`, as above. |
 | `deploy-zenvora-admin.sh` | The zenvora-admin deploy on the host (moved from zenvora-admin's `ci.yml` heredoc): pull, data-dir ownership, `.env` tag, up, health check, rollback to the previous tag, 48h prune. |
+| `deploy-provenance.sh` | Installed root-owned as `/usr/local/sbin/deploy-provenance`; the gates run it with `sudo -n` (see "Release provenance"). `fetch <app>` / `check <app> <sha>`: the release must be on the app repository's `main` (tip or ancestor), checked against a bare mirror fetched with a read-only deploy key; fails closed when the fetch fails. `fetch-branches` / `check-branch`: any branch, for Day and You staging only. |
+| `image-revision.sh <repository> <sha>` | Run by the family-media, zenvora-admin and Day and You deploys after the pull: refuses an image whose `org.opencontainers.image.revision` label is not the release, or that has no registry digest; prints the digest the deploy then runs and pins. |
 | `refresh-zenvora-admin-secrets.sh` | Pulls zenvora-admin's 14 secrets from SSM into its env file: GitHub App credentials, SES SMTP credentials, token-encryption key, whitelisted user ID, plus three tokens for external read-only APIs (a fine-grained GitHub alert-check PAT covering all ZenvoraAI-owned tracked repos, a classic PAT for GHCR package listing since neither GitHub Apps nor fine-grained PATs expose an org-level Packages permission, and a Cloudflare API token scoped to the three onboarded zones for the traffic/security-events panel). Same pattern as the memorial scripts, for the same reason. |
 | `env-to-ssm.sh [--dry-run\|--verify-only] <service\|all>` | Refuses (and `all` skips) the canonical family and memorial files in backup mode. Backs up a whole env file into SSM `/env/<service>` and `/env/<service>-pem` (SecureString, Standard tier), then reads both back and checks the sha256 (see "Env backups in SSM"). Needs an explicit `--profile` or `AWS_PROFILE`. |
 | `ssm-to-env.sh [--target path] [--force [--if-changed] [--keep-one-backup]] [--check-shape] [--print-sha] [--version N] <service>` | Restores an env file from those two parameters (at the versions read first), atomically, after checking the sha256 recorded at backup. Refuses to overwrite a non-empty file without `--force`, and with it keeps a `0600` `.bak-<timestamp>`. `--if-changed` leaves an identical file alone; `--keep-one-backup` prunes older `.bak-<timestamp>` files; `--check-shape` refuses a stored file that is not `KEY=value` before touching the target; `--print-sha` adds the file's sha256 (drills only). `--version` restores an older pair. |
@@ -903,6 +905,7 @@ bash tests/verify-dayandyou-deploy-gate.sh   # the Day and You deploy key runs t
 bash tests/verify-dayandyou-api-deploy.sh    # arguments only, no pull, gate lock kept, refresh before docker, backup before migrate, rollback, no secret leaked
 bash tests/verify-zenvora-admin-deploy-gate.sh  # the zenvora-admin deploy key runs one command, from the homelab main tip only
 bash tests/verify-zenvora-admin-deploy.sh    # 40-hex release, no pull, healthy tag persisted, unhealthy one rolled back
+bash tests/verify-deploy-provenance.sh       # only main (or older main) commits pass; staging any branch; a failed fetch or rewritten main refuses
 bash tests/verify-family-media-secret-refresh.sh  # the handoff refresh writes only Express's .env, refuses api-laravel.env
 bash tests/verify-zenvora-admin-secret-refresh.sh  # rotation accepts short non-secrets, still refuses short secrets
 bash tests/verify-dayandyou-api-secret-refresh.sh  # exact KEY='value' file, every shape rule refuses, no value echoed
@@ -1479,6 +1482,139 @@ checkout: do not dispatch two products' deploys at the same moment (a
 zenvora-admin push can still coincide with one; the second fast-forward to the
 same tip is a no-op, and a git lock collision fails that deploy, which can be
 re-run).
+
+## Release provenance
+
+The deploy keys name a release by its commit sha. Before H-1 (review
+2026-12) the host checked only that the sha was 40 hex and then pulled
+`ghcr.io/zenvoraai/<image>:<sha>`, so a deploy key could deploy any tag in
+GHCR: an image built from a feature branch, or one pushed by anyone with write
+access to the app repository. Two checks now stand between the key and the
+container:
+
+1. **The release is a commit of the app repository's `main`** (the gate,
+   before the deploy starts). Each gate runs, as root,
+   `/usr/local/sbin/deploy-provenance fetch <app>` and then `check <app> <release sha>`
+   (`scripts/deploy-provenance.sh`). `fetch` updates a bare mirror of
+   `main`, `/opt/deploy-provenance/<app>.git`, over SSH with that repository's
+   own **read-only GitHub deploy key**, `/etc/deploy-provenance/<app>_ed25519`
+   (root `0600`), against github.com's host keys pinned in
+   `/etc/deploy-provenance/known_hosts`, with a 120 s timeout. `check` passes
+   only when the release is `main`'s tip or an ancestor of it.
+   - A fetch that fails or times out refuses the deploy: a stale mirror is
+     never trusted.
+   - `main` is fetched without `+`: a force-pushed `main` fails the fetch
+     instead of rewriting what counts as `main`. Recovering from an intended
+     rewrite is a manual step: `sudo rm -rf /opt/deploy-provenance/<app>.git`,
+     then `sudo deploy-provenance fetch <app>`.
+   - **Day and You staging** deploys `feat/*` and `port/*` commits on
+     purpose, so the staging command checks with `fetch-branches` and
+     `check-branch` instead: the commit must be on some branch of
+     day-and-you-api (branches mirrored under `refs/branches/`, deleted ones
+     pruned). Staging stays bound to its own key (`dayandyou-deploy-gate
+     staging`), so the staging key still cannot run the production command.
+
+   | app | repository | gate |
+   | --- | --- | --- |
+   | `family` | ZenvoraAI/family-media-api | `family-deploy-gate` |
+   | `zenvora-admin` | ZenvoraAI/zenvora-admin | `zenvora-admin-deploy-gate` |
+   | `dayandyou-api` | ZenvoraAI/day-and-you-api | `dayandyou-deploy-gate` (production: main; staging: any branch) |
+
+2. **The pulled image is that release** (the deploy, right after `docker
+   compose pull`). `scripts/image-revision.sh <repository> <sha>` refuses unless
+   the image carries `org.opencontainers.image.revision=<sha>` (the app builds
+   set it to the commit they built, card HARDEN-1) and has a registry digest
+   for that repository. From then on the deploy runs the release, and pins it
+   in `.env`, as `<sha>@sha256:<digest>`. A tag re-pushed between the pull and
+   the swap changes nothing.
+   - family-media: preflight, migrate and up run by digest; `image-pins.sh
+     promote family-api-laravel <sha>@<digest>`.
+   - zenvora-admin: `ZENVORA_ADMIN_TAG=<sha>@<digest>` in `.env`
+     (`set_tag`), and up runs it.
+   - Day and You: preflight, migrate and up run by digest; staging promotes
+     `<sha>@<digest>`.
+
+**Rollback.** An older `main` commit passes `check` by design, so a downgrade
+by redeploying an earlier `main` release stays possible. One limit: an image
+built before its repository set the revision label (before HARDEN-1) is
+refused by the label check, so it cannot be redeployed through the gate. The
+paths back to such a release do not go through the gate: each deploy's own
+automatic rollback (to the pinned or running image), and by hand
+`scripts/image-pins.sh rollback <service> <bad value>` then `docker compose
+up -d --no-deps <service>` (family-media, Day and You staging), or editing
+`ZENVORA_ADMIN_TAG` in `.env` and `docker compose up -d zenvora-admin`.
+
+What this does not cover: anyone who can push to an app repository's `main`
+(branch protection decides that), and the memorial and SecureVault deploys,
+which are not wired to it.
+
+### Setting up the mirrors and deploy keys (host and GitHub)
+
+Run once, before the commit that adds the provenance calls to the gates is
+installed. Order matters: the app builds must already label their images
+(HARDEN-1 merged and built in all three repositories), otherwise the first
+deploy after this lands is refused by the label check.
+
+On the host, as `ubuntu` (passwordless sudo; the gates call
+`sudo -n /usr/local/sbin/deploy-provenance`):
+
+```bash
+cd /opt/homelab-infra && git pull --ff-only   # after this repository's PR is merged
+sudo install -d -o root -g root -m 0700 /etc/deploy-provenance /opt/deploy-provenance
+sudo install -o root -g root -m 0755 scripts/deploy-provenance.sh /usr/local/sbin/deploy-provenance
+
+# github.com's host keys, from GitHub's API; compare the fingerprints printed
+# below with https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+# before going on (they must match exactly).
+curl -fsS https://api.github.com/meta \
+  | python3 -c 'import json,sys; [print("github.com " + k) for k in json.load(sys.stdin)["ssh_keys"]]' \
+  | sudo tee /etc/deploy-provenance/known_hosts >/dev/null
+sudo chmod 0644 /etc/deploy-provenance/known_hosts
+ssh-keygen -lf /etc/deploy-provenance/known_hosts
+
+# One key per app; only the public half leaves the host.
+for app in family zenvora-admin dayandyou-api; do
+  sudo ssh-keygen -q -t ed25519 -N '' -C "homelab-provenance-$app" -f "/etc/deploy-provenance/${app}_ed25519"
+  sudo cat "/etc/deploy-provenance/${app}_ed25519.pub"
+done
+```
+
+On a workstation with `gh` logged in as an admin of the ZenvoraAI
+repositories, register each public key as a **read-only** deploy key of its
+repository (paste the `.pub` line printed above for that app):
+
+```bash
+gh api repos/ZenvoraAI/family-media-api/keys -f title='homelab host release provenance (read-only)' \
+  -f key='ssh-ed25519 AAAA… homelab-provenance-family' -F read_only=true
+gh api repos/ZenvoraAI/zenvora-admin/keys -f title='homelab host release provenance (read-only)' \
+  -f key='ssh-ed25519 AAAA… homelab-provenance-zenvora-admin' -F read_only=true
+gh api repos/ZenvoraAI/day-and-you-api/keys -f title='homelab host release provenance (read-only)' \
+  -f key='ssh-ed25519 AAAA… homelab-provenance-dayandyou-api' -F read_only=true
+# each must list read_only: true
+gh api repos/ZenvoraAI/family-media-api/keys --jq '.[] | select(.title | startswith("homelab host release")) | {id, read_only}'
+```
+
+Back on the host: the first fetches (they create the mirrors), a check of each
+app's currently pinned release, then the gates:
+
+```bash
+sudo -n /usr/local/sbin/deploy-provenance fetch family
+sudo -n /usr/local/sbin/deploy-provenance fetch zenvora-admin
+sudo -n /usr/local/sbin/deploy-provenance fetch-branches dayandyou-api
+sudo -n /usr/local/sbin/deploy-provenance check family "$(scripts/image-pins.sh get family-api-laravel | cut -c1-40)"
+sudo -n /usr/local/sbin/deploy-provenance check zenvora-admin "$(sed -n 's/^ZENVORA_ADMIN_TAG=//p' .env | tail -n 1 | cut -c1-40)"
+sudo -n /usr/local/sbin/deploy-provenance check-branch dayandyou-api "$(scripts/image-pins.sh get dayandyou-api-staging | cut -c1-40)"
+
+sudo install -o root -g root -m 0755 scripts/family-deploy-gate.sh /usr/local/sbin/family-deploy-gate
+sudo install -o root -g root -m 0755 scripts/zenvora-admin-deploy-gate.sh /usr/local/sbin/zenvora-admin-deploy-gate
+sudo install -o root -g root -m 0755 scripts/dayandyou-deploy-gate.sh /usr/local/sbin/dayandyou-deploy-gate
+```
+
+Re-install `/usr/local/sbin/deploy-provenance` whenever
+`scripts/deploy-provenance.sh` changes; the copy in the checkout is never run.
+Rotating a key: generate a new one under the same name, add it with `gh api
+.../keys` as above, fetch once, then delete the old one (`gh api -X DELETE
+repos/ZenvoraAI/<repo>/keys/<id>`).
 
 ## Container hardening
 

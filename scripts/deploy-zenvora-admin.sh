@@ -25,12 +25,14 @@ sudo -n true
 # script against fakes; the gate sets neither.
 cd "${HOMELAB_DIR:-/opt/homelab-infra}"
 data_dir="${ZENVORA_ADMIN_DATA_DIR:-/opt/data/zenvora-admin}"
+image_repo="ghcr.io/${GHCR_OWNER:-zenvoraai}/zenvora-admin"
 
 # The tag is persisted to the gitignored root .env (which docker
 # compose reads automatically), not just exported in this
 # deploy's shell, so a later manual `docker compose up -d zenvora-admin`
 # uses the right tag. Pinned to the exact SHA this run built, never
-# :latest, matching the other products' deploy workflows.
+# :latest, matching the other products' deploy workflows -- and to its
+# registry digest, <sha>@sha256:<digest> (README "Release provenance").
 set_tag() {
   grep -v '^ZENVORA_ADMIN_TAG=' .env > .env.tmp || true
   echo "ZENVORA_ADMIN_TAG=$1" >> .env.tmp
@@ -73,7 +75,8 @@ if [ -z "$previous_tag" ]; then
   container_id=$(docker compose ps -q zenvora-admin 2>/dev/null || true)
   if [ -n "$container_id" ]; then
     running_image=$(docker inspect --format '{{.Config.Image}}' "$container_id" 2>/dev/null || true)
-    case "${running_image##*/}" in *:*) previous_tag="${running_image##*:}" ;; esac
+    # The part after the repository: <tag>, or <tag>@sha256:<digest> since the digest pins.
+    case "${running_image##*/}" in *:*) previous_tag="${running_image##*/}"; previous_tag="${previous_tag#*:}" ;; esac
   fi
 fi
 
@@ -81,6 +84,15 @@ fi
 # the host exactly as it was.
 export ZENVORA_ADMIN_TAG="$RELEASE_SHA"
 docker compose pull zenvora-admin
+# The pulled image must be labelled with this release (the gate has checked
+# that the release is on main); from here on it runs, and is pinned in .env,
+# by digest, so a tag re-pushed meanwhile changes nothing.
+release_digest="$(scripts/image-revision.sh "$image_repo" "$RELEASE_SHA")" || {
+  echo "zenvora-admin: image $image_repo:$RELEASE_SHA is not release $RELEASE_SHA; nothing was changed" >&2
+  exit 1
+}
+release_ref="$RELEASE_SHA@$release_digest"
+export ZENVORA_ADMIN_TAG="$release_ref"
 
 # The image runs as the non-root `bun` user (uid 1000); the bind
 # mounted data directory was created by earlier root-run images.
@@ -93,7 +105,7 @@ docker compose pull zenvora-admin
 sudo -n mkdir -p "$data_dir"
 sudo -n chown -R 1000:1000 "$data_dir"
 
-set_tag "$RELEASE_SHA"
+set_tag "$release_ref"
 if docker compose up -d zenvora-admin && wait_healthy; then
   echo "zenvora-admin $RELEASE_SHA healthy"
   # Best-effort: a cleanup failure must never turn an already-healthy

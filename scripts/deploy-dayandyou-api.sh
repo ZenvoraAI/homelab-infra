@@ -12,7 +12,7 @@
 #
 #   deploy-dayandyou-api.sh <staging|production> <release sha>
 #
-# Order: lock → secrets refresh → preflight → backup → one-off migration → up → readiness →
+# Order: lock → secrets refresh → pull → image revision and digest → preflight → backup → one-off migration → up → readiness →
 # rollback (→ staging password-gate probe → image pin promoted in homelab's .env).
 #
 # The release sha is IMAGE_TAG, the commit the runner built and pushed. The app's runtime secrets
@@ -215,8 +215,8 @@ take_lock() {
 # One-off containers on the API service, so they get exactly the service's env_file (compose's
 # parser: never `docker run --env-file`, which would keep the single quotes in every value), its
 # host network and its mem_limit (compose run has no --memory flag). The image is the service's
-# `${TAG_VAR}` tag, which main() exports as IMAGE_TAG. --no-deps: nothing else starts; -T: no TTY
-# (stdin is /dev/null); --entrypoint php + the arguments replace the image's entrypoint and the service's
+# `${TAG_VAR}` tag, which pin_release_digest exports as IMAGE_REF (the release by digest).
+# --no-deps: nothing else starts; -T: no TTY (stdin is /dev/null); --entrypoint php + the arguments replace the image's entrypoint and the service's
 # command, as `docker run --entrypoint php IMAGE artisan …` did.
 one_off() {
   docker compose run --rm --no-deps -T --entrypoint php "$SERVICE" "$@"
@@ -409,11 +409,26 @@ check_site_gate() {
 # older release .env still names. Run from $COMPOSE_DIR like the frontend's deploys. The API is
 # already serving, so a failure only fails the job, loudly, with the command to finish by hand.
 promote_pin() {
-  if ! scripts/image-pins.sh promote "$PIN_SERVICE" "$IMAGE_TAG"; then
+  if ! scripts/image-pins.sh promote "$PIN_SERVICE" "$IMAGE_REF"; then
     echo "❌ $PIN_SERVICE $IMAGE_TAG is healthy and serving, but its image pin was not recorded; on the host run:" >&2
-    echo "   cd $COMPOSE_DIR && scripts/image-pins.sh promote $PIN_SERVICE $IMAGE_TAG" >&2
+    echo "   cd $COMPOSE_DIR && scripts/image-pins.sh promote $PIN_SERVICE $IMAGE_REF" >&2
     exit 1
   fi
+}
+
+# The pulled image must be labelled with this release (the gate has checked where the release
+# comes from: main for production, a branch for staging). From here on the services and the
+# one-offs run it, and the pin records it, by digest -- <sha>@sha256:<digest> -- so a tag
+# re-pushed meanwhile changes nothing (homelab README "Release provenance"). Before the
+# database: a refused image leaves everything as it was.
+pin_release_digest() {
+  local digest
+  if ! digest="$(scripts/image-revision.sh "$IMAGE" "$IMAGE_TAG")"; then
+    echo "❌ Image $IMAGE:$IMAGE_TAG is not release $IMAGE_TAG; nothing was changed."
+    exit 1
+  fi
+  IMAGE_REF="$IMAGE_TAG@$digest"
+  export "$TAG_VAR=$IMAGE_REF"
 }
 
 main() {
@@ -430,6 +445,7 @@ main() {
   refresh_secrets
   if [ "$DEPLOY_ENV" = staging ]; then require_site_password; fi
   docker compose pull "$SERVICE" "$SCHEDULER"
+  pin_release_digest
 
   preflight
   backup

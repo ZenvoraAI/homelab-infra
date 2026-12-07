@@ -18,10 +18,12 @@ fail() { printf 'FAIL: %b\n' "$*" >&2; exit 1; }
 REL=1111111111111111111111111111111111111111
 PREV=2222222222222222222222222222222222222222
 DIGEST=sha256:$(printf '%064d' 7)
+# The registry digest of the release's image, as `docker image inspect` reports it.
+NEW_DIGEST=sha256:$(printf '%064d' 8)
 
 REPO="$TMP/repo"; BIN="$TMP/bin"; LOG="$TMP/calls.log"
 mkdir -p "$REPO/scripts" "$BIN" "$TMP/secrets" "$TMP/dumps"
-cp "$ROOT/scripts/deploy-family-api-laravel.sh" "$REPO/scripts/"
+cp "$ROOT/scripts/deploy-family-api-laravel.sh" "$ROOT/scripts/image-revision.sh" "$REPO/scripts/"
 # The env pull and the mirror check log their arguments; their behaviour is
 # tested with a stubbed aws in tests/verify-env-ssm-deploy.sh.
 for s in ssm-to-env.sh env-ssm-mirror-check.sh; do
@@ -86,6 +88,12 @@ case "$*" in
   *"fcgi-probe.sh"*"fpm-auth.sock"*) [ "${STUB_AUTH_READY:-${STUB_READY:-1}}" = 1 ]; exit ;;
   *"fcgi-probe.sh"*) [ "${STUB_READY:-1}" = 1 ]; exit ;;
   images*) exit 0 ;;
+  # The pulled image: labelled with its own tag unless STUB_REVISION says
+  # otherwise; its registry digest is NEW_DIGEST unless STUB_NO_DIGEST=1.
+  "image inspect --format {{ index .Config.Labels"*)
+    ref="${*: -1}"; echo "${STUB_REVISION-${ref##*:}}"; exit 0 ;;
+  "image inspect --format {{range .RepoDigests}}"*)
+    ref="${*: -1}"; [ "${STUB_NO_DIGEST:-}" = 1 ] || echo "${ref%:*}@$NEW_DIGEST"; exit 0 ;;
 esac
 exit 0
 STUB
@@ -98,7 +106,7 @@ valid_env() {
 run_deploy() {
   : >"$LOG"
   (cd "$REPO" && env PATH="$BIN:$PATH" CALLS="$LOG" FAMILY_LARAVEL_ENV_FILE="$ENV" \
-    FAMILY_DUMP_DIR="$TMP/dumps" bash scripts/deploy-family-api-laravel.sh "$@" 2>&1)
+    FAMILY_DUMP_DIR="$TMP/dumps" NEW_DIGEST="$NEW_DIGEST" bash scripts/deploy-family-api-laravel.sh "$@" 2>&1)
 }
 called() { grep -qF -- "$1" "$LOG"; }
 line_of() { { grep -nF -- "$1" "$LOG" || true; } | head -1 | cut -d: -f1; }
@@ -112,16 +120,21 @@ if OUT="$(run_deploy main)"; then fail "a non-sha release must be refused:\n$OUT
 valid_env
 OUT="$(STUB_PIN="$PREV@$DIGEST" run_deploy "$REL")" || fail "happy path failed:\n$OUT\n$(cat "$LOG")"
 order=("ssm-to-env.sh --profile family-ssm --target $ENV --force --if-changed --keep-one-backup --check-shape family-media/api"
-  "env-ssm-mirror-check.sh --profile family-ssm family-media/api $ENV" "compose pull family-api-laravel" "artisan family:preflight --allow-pending"
+  "env-ssm-mirror-check.sh --profile family-ssm family-media/api $ENV" "compose pull family-api-laravel"
+  "image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} ghcr.io/zenvoraai/family-media-api-laravel:$REL"
+  "image inspect --format {{range .RepoDigests}}" "artisan family:preflight --allow-pending"
   "pg_dump --format=custom --no-owner --no-privileges family_media" "pg_restore --list" "artisan migrate --force"
-  "compose up -d family-api-laravel" "fpm-auth.sock" "image-pins.sh promote family-api-laravel $REL")
+  "compose up -d family-api-laravel" "fpm-auth.sock" "image-pins.sh promote family-api-laravel $REL@$NEW_DIGEST")
 last=0
 for step in "${order[@]}"; do
   n="$(line_of "$step")"; [ -n "$n" ] || fail "step '$step' never ran:\n$(cat "$LOG")"
   [ "$n" -gt "$last" ] || fail "step '$step' ran out of order:\n$(cat "$LOG")"
   last="$n"
 done
-grep -F "compose up -d" "$LOG" | grep -qF "[tag=$REL]" || fail "up did not run the new release's tag"
+# Pulled by tag; from the revision check on, run by digest (a re-pushed tag changes nothing).
+for step in "artisan family:preflight" "artisan migrate" "compose up -d"; do
+  grep -F "$step" "$LOG" | grep -qF "[tag=$REL@$NEW_DIGEST]" || fail "$step did not run the release by digest:\n$(cat "$LOG")"
+done
 grep -F "compose pull" "$LOG" | grep -qF "[tag=$REL]" || fail "pull did not use the new release's tag"
 grep -F "fcgi-probe.sh" "$LOG" | grep -qF "/api/health/ready" || fail "readiness must probe /api/health/ready"
 ls "$TMP"/dumps/family-media-pre-deploy-*-111111111111.dump >/dev/null 2>&1 || fail "no pre-migration dump was kept"
@@ -155,6 +168,22 @@ touched_nothing() {
   called "promote" && fail "$1: the pin moved:\n$(cat "$LOG")"
   return 0
 }
+
+# 3c. The pulled image must be this release (review H-1): a revision label for
+# another commit, no label, or no registry digest stops the deploy right after
+# the pull -- no preflight, nothing touched.
+image_refused() {  # label; STUB_REVISION / STUB_NO_DIGEST come from the caller
+  valid_env
+  if OUT="$(run_deploy "$REL")"; then fail "$1: the deploy must be refused:\n$OUT"; fi
+  grep -q "is not release $REL; nothing was changed" <<<"$OUT" || fail "$1: expected the image refusal, got:\n$OUT"
+  called "artisan family:preflight" && fail "$1: preflight ran on an image that is not the release"
+  touched_nothing "$1"
+}
+STUB_REVISION="$PREV" image_refused "another commit's label"
+grep -q "labelled org.opencontainers.image.revision='$PREV', not $REL" <<<"$OUT" || fail "the wrong label must be named:\n$OUT"
+STUB_REVISION="" image_refused "no label"
+STUB_NO_DIGEST=1 image_refused "no registry digest"
+grep -q 'has no registry digest' <<<"$OUT" || fail "a missing digest must be named:\n$OUT"
 
 # 4. Preflight refuses: no dump, no migration, no swap.
 valid_env

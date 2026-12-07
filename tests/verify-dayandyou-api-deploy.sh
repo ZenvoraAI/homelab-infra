@@ -19,6 +19,9 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { printf 'FAIL: %b\n' "$*" >&2; exit 1; }
 
 SHA=0123456789abcdef0123456789abcdef01234567
+# The registry digest of the release's image: from the revision check on, the deploy runs and pins REF.
+DIGEST=sha256:$(printf '%064d' 8)
+REF="$SHA@$DIGEST"
 ORIGIN_SECRET=s3cr3t-0rigin-value-abcdefghijklmnopqrstuvwxyz
 REFRESH_SCRIPT=/opt/homelab-infra/scripts/refresh-dayandyou-api-secrets.sh
 # Everything a curl config string or a shell could misread: $, #, spaces, ", backslash, %.
@@ -77,6 +80,14 @@ case "$1 $2" in
   "compose up") printf 'docker-up-tag %s\n' "${DAYANDYOU_API_STAGING_TAG:-}${DAYANDYOU_API_PROD_TAG:-}" >> "$LOG" ;;
   "compose ps") [ "$3" = -q ] && [ -n "${FAKE_PREVIOUS:-}" ] && echo cid123 ;;
   "inspect --format={{.Image}}") echo "$FAKE_PREVIOUS" ;;
+  # The pulled image: labelled with its own tag unless FAKE_REVISION says otherwise; its registry
+  # digest is FAKE_DIGEST unless FAKE_NO_DIGEST is set.
+  "image inspect")
+    ref="${*: -1}"
+    case "$4" in
+      *Labels*) echo "${FAKE_REVISION-${ref##*:}}" ;;
+      *RepoDigests*) [ -n "${FAKE_NO_DIGEST:-}" ] || echo "${ref%:*}@$FAKE_DIGEST" ;;
+    esac ;;
 esac
 env >> "$DOCKER_ENV"
 exit 0
@@ -145,7 +156,7 @@ env_file() {  # env_file [env] [password|__none__] [extra line]
 # Outputs: STATUS, OUT, and the files under $RUN.
 run_deploy() {
   rm -rf "$RUN"; mkdir -p "$RUN/homelab/scripts" "$RUN/secrets"
-  cp "$TMP/image-pins.sh" "$RUN/homelab/scripts/"
+  cp "$TMP/image-pins.sh" "$ROOT/scripts/image-revision.sh" "$RUN/homelab/scripts/"
   printf '%s' "$SECRETS" >"$RUN/ssm.env"
   local map_path="" bin="$BIN" secrets_env=staging
   if [ -n "${MAP+x}" ]; then printf '%s' "$MAP" >"$RUN/map"; map_path="$RUN/map"; fi
@@ -158,7 +169,7 @@ run_deploy() {
   env -i PATH="$bin:$TOOLS" HOME="$RUN" LOG="$RUN/log" CURL_STDIN="$RUN/curl-stdin" \
     DOCKER_ENV="$RUN/docker-env" PGPASS_COPY="$RUN/pgpass" EXPECTED_SECRET="$ORIGIN_SECRET" \
     EXPECTED_BASIC="$(basic "$GATE_PASSWORD")" FAKE_MAP="$map_path" FAKE_ENV="$RUN/ssm.env" \
-    FAKE_SECRETS_DIR="$RUN/secrets" ${EXTRA[@]+"${EXTRA[@]}"} \
+    FAKE_SECRETS_DIR="$RUN/secrets" FAKE_DIGEST="$DIGEST" ${EXTRA[@]+"${EXTRA[@]}"} \
     bash "$HARNESS" "$@" >"$RUN/output" 2>&1 || STATUS=$?
   OUT="$(cat "$RUN/output")"
   # Minus the harness's own variable (the fake curl's expected secret).
@@ -244,11 +255,14 @@ before "docker compose run --rm --no-deps -T --entrypoint php dayandyou-api-stag
 [ "$(grep '^docker compose run' "$RUN/log")" = "docker compose run --rm --no-deps -T --entrypoint php dayandyou-api-staging artisan dayandyou:preflight
 docker compose run --rm --no-deps -T --entrypoint php dayandyou-api-staging artisan migrate --force --no-interaction" ] \
   || fail "exactly preflight and migrate as compose one-offs:\n$(log)"
-[ "$(grep -c "^docker-run-tag $SHA$" "$RUN/log")" = 2 ] || fail "the one-offs run the release's tag"
-grep -qx "docker-up-tag $SHA" "$RUN/log" || fail "compose up runs the release's tag"
+# Pulled by tag; checked; from then on run by digest (a re-pushed tag changes nothing).
+before "docker compose pull dayandyou-api-staging" "docker image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} ghcr.io/zenvoraai/dayandyou-api:$SHA"
+before "docker image inspect --format {{range .RepoDigests}}" "docker compose run"
+[ "$(grep -c "^docker-run-tag $REF$" "$RUN/log")" = 2 ] || fail "the one-offs run the release by digest:\n$(log)"
+grep -qx "docker-up-tag $REF" "$RUN/log" || fail "compose up runs the release by digest"
 has_line "docker image prune -af --filter label=com.dayandyou.project=dayandyou-api --filter until=48h" \
   || fail "prune only this project's images:\n$(log)"
-[ "$(grep '^image-pins ' "$RUN/log")" = "image-pins promote dayandyou-api-staging $SHA" ] || fail "one promote:\n$(log)"
+[ "$(grep '^image-pins ' "$RUN/log")" = "image-pins promote dayandyou-api-staging $REF" ] || fail "one promote, by digest:\n$(log)"
 before "docker compose up" "image-pins "
 [ "$(last 'curl ')" -lt "$(first 'image-pins ')" ] || fail "promote after the health check and both gate probes"
 # Backups: private directory, the URL without its password on argv, the password only in a 0600 PGPASSFILE.
@@ -309,6 +323,18 @@ reset_inputs; MAP="$GOOD_MAP\"another-secret-another-secret-another\" 1;"$'\n'; 
 reset_inputs; MAP='"short" 1;'$'\n'; check_map_refusal short 'must be 32\+ characters'
 reset_inputs; MAP="\"$ORIGIN_SECRET\\x\" 1;"$'\n'; check_map_refusal backslash 'must be 32\+ characters'
 
+# --- the pulled image must be this release (review H-1) ---------------------------
+# Another commit's label, no label or no registry digest: refused right after the pull, before
+# preflight, the backup, the migration or compose up.
+for extra in "FAKE_REVISION=1111111111111111111111111111111111111111" "FAKE_REVISION=" "FAKE_NO_DIGEST=1"; do
+  reset_inputs; EXTRA=("$extra"); run_deploy staging "$SHA"; refused "image $extra"
+  grep -q "Image ghcr.io/zenvoraai/dayandyou-api:$SHA is not release $SHA; nothing was changed" <<<"$OUT" || fail "image $extra: message:\n$OUT"
+  for p in "docker compose run" "pg_dump " "docker compose up" "image-pins "; do never "$p" "image $extra"; done
+done
+reset_inputs; EXTRA=(FAKE_REVISION=1111111111111111111111111111111111111111); unset MAP; SECRETS="$(env_file prod __none__)"$'\n'
+EXTRA+=(FAKE_ORIGIN=0); run_deploy production "$SHA"; refused "production image with another commit's label"
+never "pg_dump " "production image with another commit's label"
+
 # --- no promote when the health check or the gate probe fails -------------------
 reset_inputs; EXTRA=(FAKE_HEALTH=503); run_deploy staging "$SHA"; refused "an unhealthy release"
 grep -q 'nginx answers 503 for https://api-origin-staging.dayandyou.com/api/health' <<<"$OUT" || fail "unhealthy message:\n$OUT"
@@ -353,8 +379,8 @@ before "sudo " "docker "
 [ "$(grep '^docker compose run' "$RUN/log")" = "docker compose run --rm --no-deps -T --entrypoint php dayandyou-api-prod artisan dayandyou:preflight
 docker compose run --rm --no-deps -T --entrypoint php dayandyou-api-prod artisan migrate --force --no-interaction" ] \
   || fail "production one-offs:\n$(log)"
-[ "$(grep -c "^docker-run-tag $SHA$" "$RUN/log")" = 2 ] || fail "production one-offs run the release's tag"
-grep -qx "DAYANDYOU_API_PROD_TAG=$SHA" "$RUN/child-env" || fail "production exports its own tag variable"
+[ "$(grep -c "^docker-run-tag $REF$" "$RUN/log")" = 2 ] || fail "production one-offs run the release by digest"
+grep -qx "DAYANDYOU_API_PROD_TAG=$REF" "$RUN/child-env" || fail "production exports its own tag variable"
 [ "$(grep '^pg_dump ' "$RUN/log")" = "pg_dump --no-password -d postgresql://api_prod@127.0.0.1:5432/dayandyou_prod?sslmode=disable" ] \
   || fail "production backup from prod.env:\n$(log)"
 ls "$RUN"/backups/dayandyou/api-prod-*.sql.gz >/dev/null 2>&1 || fail "no production backup was kept"
