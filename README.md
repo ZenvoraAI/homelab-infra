@@ -859,7 +859,7 @@ than the `family-ssm` and `memorial-ssm` users. So:
 | `deploy-zenvora-admin.sh` | The zenvora-admin deploy on the host (moved from zenvora-admin's `ci.yml` heredoc): pull, data-dir ownership, `.env` tag, up, health check, rollback to the previous tag, 48h prune. |
 | `securevault-deploy-gate.sh` | The forced command of the SecureVault backend deploy key, installed as `/usr/local/sbin/securevault-deploy-gate` (see "SecureVault deploys"). Allows only `deploy-securevault <release sha> <homelab sha>`, as above. |
 | `deploy-securevault.sh` | The SecureVault API deploy on the host (moved from securevault-framework's `deploy.yml` ssh script): SSM secrets refresh, pull, revision label and digest, preflight, pre-migration `pg_dump` (verified with `pg_restore --list`, 14 days), `securevault:migrate`, up, `/readyz`, promote, 48h prune; rolls an unready release back to the running SHA-tagged image. |
-| `deploy-provenance.sh` | Installed root-owned as `/usr/local/sbin/deploy-provenance`; the gates run it with `sudo -n` (see "Release provenance"). `fetch <app>` / `check <app> <sha>`: the release must be on the app repository's `main` (tip or ancestor), checked against a bare mirror fetched with a read-only deploy key; fails closed when the fetch fails. `fetch-branches` / `check-branch`: any branch, for Day and You staging only. |
+| `deploy-provenance.sh` | Installed root-owned as `/usr/local/sbin/deploy-provenance`; the gates run it with `sudo -n` (see "Release provenance"). `fetch <app>` / `check <app> <sha>`: the release must be a commit made on the app repository's `main` (its first-parent chain: tip or older), checked against a bare mirror fetched with a read-only deploy key; fails closed when the fetch fails. `fetch-branches` / `check-branch`: any branch, for Day and You staging only. |
 | `image-revision.sh <repository> <sha>` | Run by the family-media, zenvora-admin, Day and You and SecureVault deploys after the pull: refuses an image whose `org.opencontainers.image.revision` label is not the release, or that has no registry digest; prints the digest the deploy then runs and pins. |
 | `refresh-zenvora-admin-secrets.sh` | Pulls zenvora-admin's 14 secrets from SSM into its env file: GitHub App credentials, SES SMTP credentials, token-encryption key, whitelisted user ID, plus three tokens for external read-only APIs (a fine-grained GitHub alert-check PAT covering all ZenvoraAI-owned tracked repos, a classic PAT for GHCR package listing since neither GitHub Apps nor fine-grained PATs expose an org-level Packages permission, and a Cloudflare API token scoped to the three onboarded zones for the traffic/security-events panel). Same pattern as the memorial scripts, for the same reason. |
 | `env-to-ssm.sh [--dry-run\|--verify-only] <service\|all>` | Refuses (and `all` skips) the canonical family and memorial files in backup mode. Backs up a whole env file into SSM `/env/<service>` and `/env/<service>-pem` (SecureString, Standard tier), then reads both back and checks the sha256 (see "Env backups in SSM"). Needs an explicit `--profile` or `AWS_PROFILE`. |
@@ -909,7 +909,7 @@ bash tests/verify-zenvora-admin-deploy-gate.sh  # the zenvora-admin deploy key r
 bash tests/verify-zenvora-admin-deploy.sh    # 40-hex release, no pull, healthy tag persisted, unhealthy one rolled back
 bash tests/verify-securevault-deploy-gate.sh  # the SecureVault deploy key runs one command, main releases only, from the homelab main tip only
 bash tests/verify-securevault-deploy.sh      # refresh first, labelled release by digest, backup before securevault:migrate, rollback to the running SHA image
-bash tests/verify-deploy-provenance.sh       # only main (or older main) commits pass; staging any branch; a failed fetch or rewritten main refuses
+bash tests/verify-deploy-provenance.sh       # only main (or older first-parent main) commits pass; staging any branch; a failed fetch or rewritten main refuses; pinned ssh options; the installed copy ignores test overrides
 bash tests/verify-family-media-secret-refresh.sh  # the handoff refresh writes only Express's .env, refuses api-laravel.env
 bash tests/verify-zenvora-admin-secret-refresh.sh  # rotation accepts short non-secrets, still refuses short secrets
 bash tests/verify-dayandyou-api-secret-refresh.sh  # exact KEY='value' file, every shape rule refuses, no value echoed
@@ -1577,7 +1577,13 @@ container:
    own **read-only GitHub deploy key**, `/etc/deploy-provenance/<app>_ed25519`
    (root `0600`), against github.com's host keys pinned in
    `/etc/deploy-provenance/known_hosts`, with a 120 s timeout. `check` passes
-   only when the release is `main`'s tip or an ancestor of it.
+   only when the release is a commit made on `main`: its tip or an older
+   commit on its **first-parent** chain (the merge commits and squash or
+   direct commits that `main` itself pointed at).
+   - A commit that reached `main` only inside a merged branch is an ancestor
+     of `main` but is refused (review M-A): no `main` build released it, and
+     it may predate fixes or the label that `main` had at the time. Deploy
+     the merge commit instead.
    - A fetch that fails or times out refuses the deploy: a stale mirror is
      never trusted.
    - `main` is fetched without `+`: a force-pushed `main` fails the fetch
@@ -1693,6 +1699,81 @@ sudo install -o root -g root -m 0755 scripts/dayandyou-deploy-gate.sh /usr/local
 
 Re-install `/usr/local/sbin/deploy-provenance` whenever
 `scripts/deploy-provenance.sh` changes; the copy in the checkout is never run.
+The installed copy ignores the `DEPLOY_PROVENANCE_*` test overrides (review
+L-B; it compares itself with `/usr/local/sbin/deploy-provenance` by file, so
+no other path or link to it turns them back on), and fetches only with
+`ssh -F /dev/null` and this app's key, `IdentitiesOnly`, no agent, batch mode
+and strict checking against the pinned `known_hosts` (tested in
+`tests/verify-deploy-provenance.sh`). The gates' `*_GATE_LOCK_WAIT_SECONDS`
+is the same kind of test-only override: their installed copies ignore it.
+
+**The read-only key check, for every repository.** After registering, and
+after any key rotation, each must print `"read_only": true` for exactly one
+`homelab host release` key:
+
+```bash
+for repo in family-media-api zenvora-admin day-and-you-api securevault-framework; do
+  echo "== $repo"
+  gh api "repos/ZenvoraAI/$repo/keys" --jq '.[] | select(.title | startswith("homelab host release")) | {id, title, read_only}'
+done
+```
+
+A `read_only: false` key is removed at once (`gh api -X DELETE
+repos/ZenvoraAI/<repo>/keys/<id>`) and re-added with `-F read_only=true`.
+securevault-framework's key is set up in `docs/securevault-deploy-runbook.md`.
+
+### Release order (app label first, then homelab)
+
+A homelab-infra change that adds or tightens a check on releases (the label
+check, provenance, a new app in a gate) lands **after** the app side is live,
+never before:
+
+1. Merge the app repository's change (for example the revision label,
+   HARDEN-1) to its `main`.
+2. Let its release workflow build `main` (dispatch `release.yml` on `main`
+   where it is manual) and confirm the image carries the label, the same
+   check the deploys run: `docker pull ghcr.io/zenvoraai/<image>:<sha>`, then
+   `scripts/image-revision.sh ghcr.io/zenvoraai/<image> <sha>` prints
+   `… is revision <sha>, digest sha256:…`.
+3. Only then merge the homelab-infra change and re-install the gates and
+   `deploy-provenance` on the host.
+
+The other way round, the next deploy is refused: the newest `main` image has
+no label yet.
+
+**Day and You staging branches from before the label.** Staging deploys
+`feat/*` and `port/*` commits, and each image is checked for the label. A
+branch cut from `main` before day-and-you-api's label commit (#17) builds
+images without it, so its staging deploys are refused. Rebase it onto the
+current `main` (or merge `main` into it) and push; the next build is labelled.
+
+### GitHub SSH host-key rotation
+
+`deploy-provenance` trusts only the github.com keys in
+`/etc/deploy-provenance/known_hosts`. When GitHub rotates or adds a host key
+(announced on the GitHub blog; every fetch then fails with `Host key
+verification failed` and deploys are refused), refresh the pin on the host
+and check it before any deploy:
+
+```bash
+# 1. The keys GitHub publishes now, into a candidate file (not yet live).
+curl -fsS https://api.github.com/meta \
+  | python3 -c 'import json,sys; [print("github.com " + k) for k in json.load(sys.stdin)["ssh_keys"]]' \
+  >/tmp/github-known-hosts.new
+# 2. Their fingerprints: compare each, character by character, with
+#    https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+#    (a second source: the API response is only as good as the TLS path to it).
+ssh-keygen -lf /tmp/github-known-hosts.new
+# 3. What changed against the live pin: only the announced keys may differ.
+diff <(ssh-keygen -lf /etc/deploy-provenance/known_hosts | sort) <(ssh-keygen -lf /tmp/github-known-hosts.new | sort)
+# 4. Only if both checks match: make it live, then prove a fetch works.
+sudo install -o root -g root -m 0644 /tmp/github-known-hosts.new /etc/deploy-provenance/known_hosts
+rm /tmp/github-known-hosts.new
+sudo -n /usr/local/sbin/deploy-provenance fetch family
+```
+
+If the fingerprints do not match the documentation, do not install the file:
+stop and treat it as a possible interception.
 Rotating a key: generate a new one under the same name, add it with `gh api
 .../keys` as above, fetch once, then delete the old one (`gh api -X DELETE
 repos/ZenvoraAI/<repo>/keys/<id>`).
