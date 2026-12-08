@@ -149,14 +149,26 @@ recreate the container from the pin first
 
 1. Read homelab-infra `main`'s tip and review what it runs:
    `git ls-remote https://github.com/ZenvoraAI/homelab-infra.git refs/heads/main`.
-2. Dispatch from `main` (all jobs run on the iMac runners):
+2. Dispatch from `main`, the backend first and then the frontend as a second run, so a
+   failed backend (automatic rollback) never leaves a new portal in front of the old API.
+   That is how U4 shipped on 2026-12-08 (runs 47976186054, 47976844741):
 
    ```bash
+   # backend
    gh workflow run deploy.yml -R ZenvoraAI/securevault-framework --ref main \
-     -f deploy_backend=true -f deploy_frontend=true \
+     -f deploy_backend=true -f deploy_frontend=false \
      -f deploy_landing=false -f deploy_cards=false \
-     -f homelab_sha=<the tip from 1>
+     -f homelab_sha=<the tip from 1> -f runner=imac
+   # then, after it succeeded, the frontend
+   gh workflow run deploy.yml -R ZenvoraAI/securevault-framework --ref main \
+     -f deploy_backend=false -f deploy_frontend=true \
+     -f deploy_landing=false -f deploy_cards=false -f runner=imac
    ```
+
+   `runner` (since securevault-framework #206): `imac` (the default; omitting it
+   is the same) or `github` (GitHub-hosted, uses Actions minutes; for when the
+   iMac is down or busy). It changes only where the jobs run; the gate, the key
+   and OIDC are the same either way.
 
    A backend deploy without a 40-hex `homelab_sha` fails the whole run before
    any surface ships. A push to homelab-infra after step 1 makes the gate

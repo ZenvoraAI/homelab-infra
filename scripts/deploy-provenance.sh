@@ -8,7 +8,8 @@ set -euo pipefail
 # The gates run this, as root, before they hand over to a deploy:
 #
 #   deploy-provenance fetch <app>                 main only, into the app's mirror
-#   deploy-provenance check <app> <sha>           exit 0 only if <sha> is main or an ancestor of it
+#   deploy-provenance check <app> <sha>           exit 0 only if <sha> is a commit made on main
+#                                                 (main's first-parent chain: tip or older)
 #   deploy-provenance fetch-branches <app>        every branch (staging apps only)
 #   deploy-provenance check-branch <app> <sha>    exit 0 only if some branch contains <sha>
 #
@@ -22,13 +23,26 @@ set -euo pipefail
 # mirror is never trusted. main is fetched without `+`, so a rewritten main
 # (force push) fails the fetch instead of moving what counts as main.
 # An older main commit passes `check` on purpose: a downgrade to an earlier
-# main release stays possible.
+# main release stays possible. A commit that reached main only inside a merged
+# branch does not (review M-A): it is an ancestor of main but was never main
+# itself, so no main build ever released it.
 #
 # The DEPLOY_PROVENANCE_* overrides exist only for tests/verify-deploy-provenance.sh
-# and the gate tests: sudo resets the environment, so a gate cannot pass them.
+# and the gate tests. sudo resets the environment, and on top of that the
+# installed copy ignores them (review L-B): they are honoured only when this
+# file is not the installed one (-ef: same file, whatever path or link reached it).
 
-BASE_DIR="${DEPLOY_PROVENANCE_DIR:-/opt/deploy-provenance}"
-KEY_DIR="${DEPLOY_PROVENANCE_KEY_DIR:-/etc/deploy-provenance}"
+INSTALLED_PATH=/usr/local/sbin/deploy-provenance
+BASE_DIR=/opt/deploy-provenance
+KEY_DIR=/etc/deploy-provenance
+TEST_URL=""
+if ! [ "${BASH_SOURCE[0]}" -ef "$INSTALLED_PATH" ]; then
+  BASE_DIR="${DEPLOY_PROVENANCE_DIR:-$BASE_DIR}"
+  KEY_DIR="${DEPLOY_PROVENANCE_KEY_DIR:-$KEY_DIR}"
+  TEST_URL="${DEPLOY_PROVENANCE_URL:-}"
+fi
+# Only the ssh command built below may reach GitHub, whoever runs this.
+unset GIT_SSH GIT_SSH_COMMAND
 FETCH_TIMEOUT_SECONDS=120
 SSH_CONNECT_TIMEOUT_SECONDS=15
 
@@ -58,8 +72,8 @@ mirror_git() { git --git-dir="$MIRROR" "$@"; }
 fetch_into_mirror() {
   local what="$1" key="$KEY_DIR/${APP}_ed25519" known_hosts="$KEY_DIR/known_hosts" url ssh_cmd
   shift
-  url="${DEPLOY_PROVENANCE_URL:-git@github.com:$REPO.git}"
-  if [ -z "${DEPLOY_PROVENANCE_URL:-}" ]; then
+  url="${TEST_URL:-git@github.com:$REPO.git}"
+  if [ -z "$TEST_URL" ]; then
     [ -f "$key" ] || refuse "no deploy key for $APP at $key (README \"Release provenance\")"
     [ -f "$known_hosts" ] || refuse "no pinned github.com host keys at $known_hosts"
   fi
@@ -77,6 +91,14 @@ require_commit() {
   mirror_git cat-file -e "$1^{commit}" 2>/dev/null || refuse "$1 is not a commit of $REPO ($2)"
 }
 
+# $1 sha, $2 main: is $1 on main's first-parent chain? Not found -- or a
+# rev-list that fails, or is cut off once grep has its line -- is "no".
+on_first_parent_chain() {
+  local found
+  found="$(mirror_git rev-list --first-parent "$2" | grep -m 1 -x "$1")" || true
+  [ "$found" = "$1" ]
+}
+
 cmd_check() {
   local main
   main="$(mirror_git rev-parse --verify -q "refs/heads/main^{commit}")" \
@@ -84,6 +106,8 @@ cmd_check() {
   require_commit "$SHA" "not on main"
   mirror_git merge-base --is-ancestor "$SHA" "$main" \
     || refuse "release $SHA is not on $REPO main (main is $main); production deploys only main commits"
+  on_first_parent_chain "$SHA" "$main" \
+    || refuse "release $SHA reached $REPO main only inside a merged branch, it was never main itself (not on main's first-parent chain); production deploys only commits made on main, such as the merge commit"
   echo "deploy-provenance: $SHA is on $REPO main"
 }
 

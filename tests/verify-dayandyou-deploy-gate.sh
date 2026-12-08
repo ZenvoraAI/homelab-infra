@@ -105,6 +105,13 @@ if ! grep -qx 'tail fd9 closed' "$TMP/tail.log" || grep -q 'fd9 open' "$TMP/tail
 fi
 grep -Eqx 'tail --pid=[0-9]+' "$TMP/tail.log" || fail "the log stream must end with the deploy (--pid):\n$(cat "$TMP/tail.log")"
 
+# 3c. The lock is real (S2-SV review M8; tests/lib/real-flock.sh): while
+# another deploy holds it the gate refuses, and it waits for one that ends.
+# shellcheck source=tests/lib/real-flock.sh
+. "$ROOT/tests/lib/real-flock.sh"
+TIP="$(advance three-lock)"
+gate_lock_test DAYANDYOU_GATE_LOCK_WAIT_SECONDS "deploy-dayandyou-api $REL $TIP" "deployed production $REL from $TIP"
+
 # 3a. The staging command word is the only way to name staging.
 TIP="$(advance three-a)"
 OUT="$(run_gate "deploy-dayandyou-api-staging $REL $TIP")" || fail "the approved staging deploy was refused:\n$OUT"
