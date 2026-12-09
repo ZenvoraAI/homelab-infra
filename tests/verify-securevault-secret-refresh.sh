@@ -96,6 +96,7 @@ set_full_optionals() {
   set_param GOOGLE_CLIENT_SECRET 'GOCSPX-google-secret'
   set_param GOOGLE_REDIRECT_URI 'https://api.valtou.com/api/auth/google/callback'
   set_param OBJECT_STORE 's3'
+  set_param DECRYPTABILITY_ALERT_EMAIL 'alerts@example.com'
   set_param PHOTO_S3_BUCKET 'valtou-vault-photos-prod'
   set_param PHOTO_S3_REGION 'ap-southeast-2'
   set_param PHOTO_S3_ACCESS_KEY_ID 'AKIAIOSFODNN7EXAMPLE'
@@ -111,7 +112,7 @@ expected_file() {
   echo "# Written by scripts/refresh-securevault-secrets.sh from SSM /securevault/prod/ -- do not hand-edit."
   for key in DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS \
              FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM \
-             CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE \
+             CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE DECRYPTABILITY_ALERT_EMAIL \
              GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REDIRECT_URI \
              PHOTO_S3_BUCKET PHOTO_S3_REGION PHOTO_S3_ACCESS_KEY_ID PHOTO_S3_SECRET_ACCESS_KEY \
              WEBAUTHN_CARDS_RP_ID WEBAUTHN_CARDS_ORIGINS; do
@@ -240,6 +241,8 @@ refuse SMTP_PORT '70000' 'SMTP_PORT must be a port number'
 refuse SMTP_SECURE 'yes' 'SMTP_SECURE must be true or false'
 refuse CAPTCHA_PROVIDER 'recapcha' 'CAPTCHA_PROVIDER must be recaptcha, turnstile or hcaptcha'
 refuse PASSWORD_RESET_PATH 'en/forgot-password' 'PASSWORD_RESET_PATH must start with /'
+refuse DECRYPTABILITY_ALERT_EMAIL 'not-an-email' 'DECRYPTABILITY_ALERT_EMAIL must be one email address'
+refuse DECRYPTABILITY_ALERT_EMAIL 'a@b.co, c@d.co' 'DECRYPTABILITY_ALERT_EMAIL must be one email address'
 refuse EXTENSION_IDS "$EXT_A,not-an-id" 'EXTENSION_IDS entries must be 32 letters a-p'
 refuse EXTENSION_IDS "${EXT_A}q" 'EXTENSION_IDS entries must be 32 letters a-p'
 refuse OBJECT_STORE 'local-fs' 'OBJECT_STORE must be s3 or off'

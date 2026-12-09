@@ -41,8 +41,9 @@ NAME=refresh-securevault-secrets
 # production today and relied on (SMTP_*, EMAIL_FROM).
 REQUIRED_KEYS="DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM"
 # Unset falls back to the API's default (reCAPTCHA, /<locale>/forgot-password,
-# extension sign-in answering 503, photos off).
-OPTIONAL_KEYS="CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE"
+# extension sign-in answering 503, photos off, no decryptability alert email:
+# the daily securevault:decryptability-check then only logs a due alert).
+OPTIONAL_KEYS="CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE DECRYPTABILITY_ALERT_EMAIL"
 # Google sign-in: all three or none.
 GOOGLE_KEYS="GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REDIRECT_URI"
 # Required exactly when OBJECT_STORE=s3. The securevault-photos IAM user's key
@@ -296,6 +297,15 @@ validate() { # present
   fi
   if is_in PASSWORD_RESET_PATH "$1"; then
     case "$(val PASSWORD_RESET_PATH)" in /?*) ;; *) die "PASSWORD_RESET_PATH must start with /" ;; esac
+  fi
+  if is_in DECRYPTABILITY_ALERT_EMAIL "$1"; then
+    # The API takes it as one recipient; a list or a typo would only show up
+    # as an alert that never arrives.
+    case "$(val DECRYPTABILITY_ALERT_EMAIL)" in
+      *[!A-Za-z0-9.@_+-]*|*@*@*|@*|*@|*@.*|*.) die "DECRYPTABILITY_ALERT_EMAIL must be one email address" ;;
+      ?*@?*.?*) ;;
+      *) die "DECRYPTABILITY_ALERT_EMAIL must be one email address" ;;
+    esac
   fi
   is_in GOOGLE_REDIRECT_URI "$1" && check_https_url GOOGLE_REDIRECT_URI
   is_in EXTENSION_IDS "$1" && check_extension_ids
