@@ -302,7 +302,7 @@ validate() { # present
     # The API takes it as one recipient; a list or a typo would only show up
     # as an alert that never arrives.
     case "$(val DECRYPTABILITY_ALERT_EMAIL)" in
-      *[!A-Za-z0-9.@_+-]*|*@*@*|@*|*@|*@.*|*.) die "DECRYPTABILITY_ALERT_EMAIL must be one email address" ;;
+      *[!A-Za-z0-9.@_+-]*|*@*@*|@*|*@|*@.*|*@-*|*..*|*.) die "DECRYPTABILITY_ALERT_EMAIL must be one email address" ;;
       ?*@?*.?*) ;;
       *) die "DECRYPTABILITY_ALERT_EMAIL must be one email address" ;;
     esac
