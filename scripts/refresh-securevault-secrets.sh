@@ -39,7 +39,7 @@ set -f
 NAME=refresh-securevault-secrets
 # Each refused by the API's boot checks when missing in production, or set in
 # production today and relied on (SMTP_*, EMAIL_FROM).
-REQUIRED_KEYS="DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM"
+REQUIRED_KEYS="DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET AUDIT_HASH_KEY WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM"
 # Unset falls back to the API's default (reCAPTCHA, /<locale>/forgot-password,
 # extension sign-in answering 503, photos off, no decryptability alert email:
 # the daily securevault:decryptability-check then only logs a due alert, v1
@@ -53,7 +53,7 @@ PHOTO_KEYS="PHOTO_S3_BUCKET PHOTO_S3_REGION PHOTO_S3_ACCESS_KEY_ID PHOTO_S3_SECR
 # Valtou Cards (cards.valtou.com): both or none. Unset leaves the cards site off
 # (every /api/cards/* route answers 404). Checked like BootChecks::cardsApartFromPortal.
 CARDS_KEYS="WEBAUTHN_CARDS_RP_ID WEBAUTHN_CARDS_ORIGINS"
-# BootChecks MIN_JWT_SECRET_LENGTH / MIN_HINT_SECRET_LENGTH.
+# BootChecks MIN_JWT_SECRET_LENGTH / MIN_HINT_SECRET_LENGTH; also AUDIT_HASH_KEY.
 MIN_APP_SECRET_LEN=32
 MIN_AWS_SECRET_LEN=30
 MAX_SES_CONFIG_SET_LEN=64
@@ -144,6 +144,11 @@ val() { cat "$WORK_DIR/$1"; }
 min_len() {
   v=$(val "$1")
   [ "${#v}" -ge "$2" ] || die "$1 from SSM is only ${#v} chars (expected >= $2) -- looks truncated or a placeholder"
+}
+
+# A run of spaces or tabs would pass the length check but is no key at all.
+not_blank() {
+  case "$(val "$1")" in *[![:space:]]*) ;; *) die "$1 from SSM is blank (whitespace only)" ;; esac
 }
 
 # A bare https origin: lowercase host, optional non-default port (the parsed
@@ -288,6 +293,9 @@ validate() { # present
   case "$(val DATABASE_URL)" in postgres://?*|postgresql://?*) ;; *) die "DATABASE_URL must start with postgres:// or postgresql://" ;; esac
   min_len JWT_SECRET "$MIN_APP_SECRET_LEN"
   min_len INHERITANCE_HINT_SECRET "$MIN_APP_SECRET_LEN"
+  # The API's audit-log HMAC key (AD2-HMAC): production refuses to boot without one.
+  not_blank AUDIT_HASH_KEY
+  min_len AUDIT_HASH_KEY "$MIN_APP_SECRET_LEN"
   check_rp_id
   check_origin_list WEBAUTHN_ORIGINS
   check_origin_list ALLOWED_ORIGINS

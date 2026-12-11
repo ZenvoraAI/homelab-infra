@@ -65,6 +65,7 @@ TRICKY_JWT='jwt$secret${HOME} with # hash and = sign 0123456789'
 # shellcheck disable=SC2016
 TRICKY_SMTP_PASS='p$a#s"s w=rd!'
 HINT='hint-secret-0123456789abcdefghijklmnop'
+AUDIT_KEY='audit-hash-key-0123456789abcdefghijk'
 EXT_A=abcdefghijklmnopabcdefghijklmnop
 EXT_B=ponmlkjihgfedcbaponmlkjihgfedcba
 
@@ -75,6 +76,7 @@ set_valid_params() {
   set_param DATABASE_URL 'postgresql://securevault:dbpw@127.0.0.1:5432/securevault'
   set_param JWT_SECRET "$TRICKY_JWT"
   set_param INHERITANCE_HINT_SECRET "$HINT"
+  set_param AUDIT_HASH_KEY "$AUDIT_KEY"
   set_param WEBAUTHN_RP_ID 'valtou.com'
   set_param WEBAUTHN_ORIGINS 'https://portal.valtou.com'
   set_param ALLOWED_ORIGINS 'https://portal.valtou.com, https://valtou.com'
@@ -112,7 +114,7 @@ set_full_optionals() {
 expected_file() {
   local key
   echo "# Written by scripts/refresh-securevault-secrets.sh from SSM /securevault/prod/ -- do not hand-edit."
-  for key in DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS \
+  for key in DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET AUDIT_HASH_KEY WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS \
              FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM \
              CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE DECRYPTABILITY_ALERT_EMAIL \
              WRAP_REFUSE_V1 SES_SECRET_CONFIGURATION_SET \
@@ -169,6 +171,7 @@ OUT="$(run_refresh)" || fail "valid values should be written, got:\n$OUT"
 [ "$(cat "$SECRETS/api.env")" = "$(expected_file)" ] \
   || fail "env file content differs:\n$(diff <(expected_file) "$SECRETS/api.env" || true)"
 grep -qxF "JWT_SECRET='$TRICKY_JWT'" "$SECRETS/api.env" || fail "JWT_SECRET not written literally"
+grep -qxF "AUDIT_HASH_KEY='$AUDIT_KEY'" "$SECRETS/api.env" || fail "AUDIT_HASH_KEY not written"
 grep -q ALLOWED_EXTENSION_ORIGINS "$SECRETS/api.env" && fail "no EXTENSION_IDS must mean no ALLOWED_EXTENSION_ORIGINS"
 grep -Eq '^(WRAP_REFUSE_V1|SES_SECRET_CONFIGURATION_SET)=' "$SECRETS/api.env" \
   && fail "unset WRAP_REFUSE_V1 / SES_SECRET_CONFIGURATION_SET must stay out of the file"
@@ -233,6 +236,10 @@ refuse() { # key value pattern
 refuse DATABASE_URL 'mysql://u:p@h/db' 'DATABASE_URL must start with postgres'
 refuse JWT_SECRET "$(printf 'j%.0s' $(seq 31))" 'JWT_SECRET from SSM is only 31 chars'
 refuse INHERITANCE_HINT_SECRET 'short' 'INHERITANCE_HINT_SECRET from SSM is only 5 chars'
+refuse AUDIT_HASH_KEY "$(printf 'k%.0s' $(seq 31))" 'AUDIT_HASH_KEY from SSM is only 31 chars'
+refuse AUDIT_HASH_KEY "$(printf ' %.0s' $(seq 40))" 'AUDIT_HASH_KEY from SSM is blank'
+refuse AUDIT_HASH_KEY "$(printf ' \t%.0s' $(seq 20))" 'AUDIT_HASH_KEY from SSM is blank'
+refuse AUDIT_HASH_KEY '' 'empty AUDIT_HASH_KEY'
 refuse WEBAUTHN_RP_ID 'https://valtou.com' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
 refuse WEBAUTHN_RP_ID 'valtou.com:443' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
 refuse WEBAUTHN_RP_ID 'Valtou.com' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
@@ -295,6 +302,8 @@ expect_refusal "a short photo secret" 'PHOTO_S3_SECRET_ACCESS_KEY from SSM is on
 #    Google trio all-or-nothing.
 seed_old_file; set_valid_params; rm "$PARAMS/WEBAUTHN_RP_ID"
 expect_refusal "a missing WEBAUTHN_RP_ID" 'missing required parameter /securevault/prod/WEBAUTHN_RP_ID'
+seed_old_file; set_valid_params; rm "$PARAMS/AUDIT_HASH_KEY"
+expect_refusal "a missing AUDIT_HASH_KEY" 'missing required parameter /securevault/prod/AUDIT_HASH_KEY'
 seed_old_file; set_valid_params; set_param VAULT_KEK 'escrow-is-gone-0123456789'
 expect_refusal "an unknown VAULT_KEK" 'unknown parameter /securevault/prod/VAULT_KEK'
 seed_old_file; set_valid_params; set_param ALLOWED_EXTENSION_ORIGINS "chrome-extension://$EXT_A"
@@ -315,7 +324,7 @@ expect_refusal "a failed fetch" 'could not fetch /securevault/prod/'
 rm "$LOGS/aws-fail-get-parameter"
 
 # 7. No value ever reached stdout/stderr, across every run above.
-for v in "$TRICKY_JWT" "$TRICKY_SMTP_PASS" "$HINT" securevault:dbpw captcha-secret-value GOCSPX-google \
+for v in "$TRICKY_JWT" "$TRICKY_SMTP_PASS" "$HINT" "$AUDIT_KEY" kkkkkkkkkkkkkkkkkkkk securevault:dbpw captcha-secret-value GOCSPX-google \
          wJalrXUtnFEMI/K7MDENG AKIAI44QH8DHBEXAMPLE "$EXT_A" escrow-is-gone jjjjjjjjjjjjjjjjjjjj not-an-id; do
   grep -qF -- "$v" "$ALL_OUTPUT" && fail "a value was echoed: $v"
 done
