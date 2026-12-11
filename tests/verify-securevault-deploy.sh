@@ -95,13 +95,20 @@ echo "pg_restore $*" >> "$STATE/log"
 STUB
 printf '#!/usr/bin/env bash\necho "git $*" >> "$STATE/log"\n' >"$BIN/git"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$BIN/sleep"
-# timeout is coreutils (the host has it; macOS does not): run the command.
-printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' >"$BIN/timeout"
+# timeout is coreutils (the host has it; macOS does not): record the cap and run
+# the command, or, with HANG_HASH, act as if hash-invite-codes ran past it (124).
+cat >"$BIN/timeout" <<'STUB'
+#!/usr/bin/env bash
+echo "timeout $1 ${*: -1}" >> "$STATE/log"
+if [ -n "${HANG_HASH:-}" ] && [ "${*: -1}" = securevault:hash-invite-codes ]; then exit 124; fi
+shift
+exec "$@"
+STUB
 chmod +x "$BIN"/*
 
 INFRA="$TMP/infra"; STATE="$TMP/state"; HOMEDIR="$TMP/home"
 # run [.env content|__none__]; options as env: BAD_TAGS, FAIL_PULL, FAIL_PRUNE,
-# FAIL_PREFLIGHT, FAIL_MIGRATE, FAIL_REFRESH, FAIL_RESTORE, FAIL_HASH, EMPTY_DUMP,
+# FAIL_PREFLIGHT, FAIL_MIGRATE, FAIL_REFRESH, FAIL_RESTORE, FAIL_HASH, HANG_HASH, EMPTY_DUMP,
 # PG_ENV_OUT, RUNNING_IMAGE, SLOW_START_POLLS, REVISION, NO_DIGEST, SHA,
 # CALLER_ESR (EXTENSION_SIGNIN_REQUIRED in the caller's environment), RUN_PATH.
 run() {
@@ -115,7 +122,7 @@ run() {
     PGSERVICE=from-caller PGPASSFILE=/tmp/from-caller \
     BAD_TAGS="${BAD_TAGS:-}" FAIL_PULL="${FAIL_PULL:-}" FAIL_PRUNE="${FAIL_PRUNE:-}" \
     FAIL_PREFLIGHT="${FAIL_PREFLIGHT:-}" FAIL_MIGRATE="${FAIL_MIGRATE:-}" FAIL_REFRESH="${FAIL_REFRESH:-}" \
-    FAIL_RESTORE="${FAIL_RESTORE:-}" FAIL_HASH="${FAIL_HASH:-}" EMPTY_DUMP="${EMPTY_DUMP:-}" ${PG_ENV_OUT+PG_ENV_OUT="$PG_ENV_OUT"} \
+    FAIL_RESTORE="${FAIL_RESTORE:-}" FAIL_HASH="${FAIL_HASH:-}" HANG_HASH="${HANG_HASH:-}" EMPTY_DUMP="${EMPTY_DUMP:-}" ${PG_ENV_OUT+PG_ENV_OUT="$PG_ENV_OUT"} \
     SLOW_START_POLLS="${SLOW_START_POLLS:-0}" RUNNING_IMAGE="${RUNNING_IMAGE:-}" \
     ${REVISION+REVISION="$REVISION"} NO_DIGEST="${NO_DIGEST:-}" \
     ${CALLER_ESR+EXTENSION_SIGNIN_REQUIRED="$CALLER_ESR"} PINS_LOCK_TRIES=3 \
@@ -159,6 +166,7 @@ in_order healthy '^sudo -n /opt/homelab-infra/scripts/refresh-securevault-secret
   "^migrate tag=$NEW_REF\$" '^docker inspect --format {{.Config.Image}} cid123$' "^up $NEW_REF\$" '^readyz$' \
   "^hash-invite-codes running=$NEW_REF\$" "^docker image prune -af --filter until=48h\$"
 [ "$(grep -c '^hash-invite-codes' <<<"$LOG")" = 1 ] || fail "healthy: hash-invite-codes must run exactly once"
+has healthy '^timeout 120 securevault:hash-invite-codes$'
 ups_are healthy "$NEW_REF"
 hasnt healthy '^git '
 grep -qx OTHER=1 <<<"$ENV_AFTER" || fail "healthy: promote lost OTHER=1"
@@ -280,6 +288,14 @@ ups_are "failed hash-invite-codes" "$NEW_REF"
 grep -qx "SECUREVAULT_API_TAG=$NEW_REF" <<<"$ENV_AFTER" || fail "failed hash-invite-codes: the release was not promoted"
 has "failed hash-invite-codes" 'image prune'
 grep -q 'securevault:hash-invite-codes FAILED' "$TMP/stderr" || fail "failed hash-invite-codes: no loud message on stderr:\n$OUT"
+grep -q 'may still be plaintext, or this image does not have the command' "$TMP/stderr" \
+  || fail "failed hash-invite-codes: message must name both causes:\n$OUT"
+# A hash-invite-codes that runs past its cap is the same: loud, deploy still succeeds.
+HANG_HASH=1 RUNNING_IMAGE="$REPO:$OLD" run "$PINNED"; ok "timed-out hash-invite-codes"
+hasnt "timed-out hash-invite-codes" '^hash-invite-codes running='
+grep -qx "SECUREVAULT_API_TAG=$NEW_REF" <<<"$ENV_AFTER" || fail "timed-out hash-invite-codes: the release was not promoted"
+has "timed-out hash-invite-codes" 'image prune'
+grep -q 'FAILED or timed out (120s)' "$TMP/stderr" || fail "timed-out hash-invite-codes: no loud message on stderr:\n$OUT"
 # Never before the release is healthy: not on any failed or rolled-back deploy,
 # nor when the pin could not be recorded.
 BAD_TAGS="$NEW_REF" RUNNING_IMAGE="$REPO:$OLD" run "$PINNED"; refused "unhealthy, no hash"; hasnt "unhealthy, no hash" '^hash-invite-codes'

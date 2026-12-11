@@ -172,7 +172,6 @@ grep -qxF "JWT_SECRET='$TRICKY_JWT'" "$SECRETS/api.env" || fail "JWT_SECRET not 
 grep -q ALLOWED_EXTENSION_ORIGINS "$SECRETS/api.env" && fail "no EXTENSION_IDS must mean no ALLOWED_EXTENSION_ORIGINS"
 grep -Eq '^(WRAP_REFUSE_V1|SES_SECRET_CONFIGURATION_SET)=' "$SECRETS/api.env" \
   && fail "unset WRAP_REFUSE_V1 / SES_SECRET_CONFIGURATION_SET must stay out of the file"
-grep -Eq "^(WRAP_REFUSE_V1|SES_SECRET_CONFIGURATION_SET)=" "$SECRETS/api.env" && fail "unset WRAP_REFUSE_V1/SES_SECRET_CONFIGURATION_SET must stay out of the file"
 [ "$(mode_of "$SECRETS/api.env")" = 600 ] || fail "env file is not 0600"
 [ "$(mode_of "$SECRETS")" = 700 ] || fail "secrets dir is not 0700"
 grep -qx '1000:1001 securevault' "$LOGS/chown" || fail "new dir not chowned to SUDO_USER:\n$(cat "$LOGS/chown")"
