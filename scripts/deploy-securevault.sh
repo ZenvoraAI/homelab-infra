@@ -209,6 +209,15 @@ if [ "$READY" = true ]; then
     echo "securevault-api $SECUREVAULT_API_TAG is healthy and serving, but its image pin was not recorded; on the host run: cd /opt/homelab-infra && scripts/image-pins.sh promote securevault-api $SECUREVAULT_API_TAG" >&2
     exit 1
   fi
+  # SEC-INV-HOST: hash any invite codes still stored in plaintext. Only here,
+  # once the new image is healthy, serving and pinned, and inside that running
+  # container, so it is the release's own code. The command is idempotent
+  # (already-hashed codes are skipped), so it runs on every deploy. A failure is
+  # reported loudly but neither rolls back nor fails the deploy: the release is
+  # already serving and the command can be rerun by hand.
+  if ! docker compose exec -T securevault-api php artisan securevault:hash-invite-codes; then
+    echo "❌ securevault-api $SECUREVAULT_API_TAG is healthy and serving, but securevault:hash-invite-codes FAILED; invite codes may still be plaintext. On the host run: cd /opt/homelab-infra && docker compose exec -T securevault-api php artisan securevault:hash-invite-codes" >&2
+  fi
   # Best-effort: a cleanup failure must never turn an already-healthy
   # deployment into a failed one. Only removes images unreferenced by
   # any container and created more than 48h ago; never touches
