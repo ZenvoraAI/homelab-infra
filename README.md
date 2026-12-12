@@ -860,6 +860,7 @@ than the `family-ssm` and `memorial-ssm` users. So:
 | `securevault-deploy-gate.sh` | The forced command of the SecureVault backend deploy key, installed as `/usr/local/sbin/securevault-deploy-gate` (see "SecureVault deploys"). Allows only `deploy-securevault <release sha> <homelab sha>`, as above. |
 | `deploy-securevault.sh` | The SecureVault API deploy on the host (moved from securevault-framework's `deploy.yml` ssh script): SSM secrets refresh, pull, revision label and digest, preflight, pre-migration `pg_dump` (verified with `pg_restore --list`, 14 days), `securevault:migrate`, up, `/readyz`, promote, 48h prune; rolls an unready release back to the running SHA-tagged image. |
 | `deploy-provenance.sh` | Installed root-owned as `/usr/local/sbin/deploy-provenance`; the gates run it with `sudo -n` (see "Release provenance"). `fetch <app>` / `check <app> <sha>`: the release must be a commit made on the app repository's `main` (its first-parent chain: tip or older), checked against a bare mirror fetched with a read-only deploy key; fails closed when the fetch fails. `fetch-branches` / `check-branch`: any branch, for Day and You staging only. |
+| `deploy-key-rotate.sh <app> --dry-run\|--apply\|--confirm-added` | Run on the host with `sudo bash` (see "Deploy keys: rotate, revoke, recover"). Rotates one app's read-only provenance key: `--apply` puts a new key beside the live one and prints its public half and the `gh api` command that adds it read-only; `--confirm-added` tests a fetch of `main` with it, archives the old key under `/etc/deploy-provenance/archive/`, swaps, and prints the command that deletes the old key on GitHub. `--dry-run` changes nothing and names the key that would be retired. Refuses unknown apps; prints only public keys and fingerprints; a repeated step is a no-op. |
 | `image-revision.sh <repository> <sha>` | Run by the family-media, zenvora-admin, Day and You and SecureVault deploys after the pull: refuses an image whose `org.opencontainers.image.revision` label is not the release, or that has no registry digest; prints the digest the deploy then runs and pins. |
 | `refresh-zenvora-admin-secrets.sh` | Pulls zenvora-admin's 13 secrets from SSM into its env file: GitHub App credentials, SES SMTP credentials, token-encryption key, whitelisted user ID, plus two tokens for external read-only APIs (a fine-grained GitHub alert-check PAT covering all ZenvoraAI-owned tracked repos, and a classic PAT for GHCR package listing since neither GitHub Apps nor fine-grained PATs expose an org-level Packages permission). `CLOUDFLARE_API_TOKEN` was dropped on 2026-12-12: it was never created in SSM, so every run failed (found by the DR rebuild drill); a line already in the env file is left untouched. Same pattern as the memorial scripts, for the same reason. |
 | `env-to-ssm.sh [--dry-run\|--verify-only] <service\|all>` | Refuses (and `all` skips) the canonical family and memorial files in backup mode. Backs up a whole env file into SSM `/env/<service>` and `/env/<service>-pem` (SecureString, Standard tier), then reads both back and checks the sha256 (see "Env backups in SSM"). Needs an explicit `--profile` or `AWS_PROFILE`. |
@@ -910,6 +911,7 @@ bash tests/verify-zenvora-admin-deploy.sh    # 40-hex release, no pull, healthy 
 bash tests/verify-securevault-deploy-gate.sh  # the SecureVault deploy key runs one command, main releases only, from the homelab main tip only
 bash tests/verify-securevault-deploy.sh      # refresh first, labelled release by digest, backup before securevault:migrate, rollback to the running SHA image
 bash tests/verify-deploy-provenance.sh       # only main (or older first-parent main) commits pass; staging any branch; a failed fetch or rewritten main refuses; pinned ssh options; the installed copy ignores test overrides
+bash tests/verify-deploy-key-rotate.sh      # provenance key rotation: dry run changes nothing, unknown apps refused, both steps idempotent, no private key printed
 bash tests/verify-family-media-secret-refresh.sh  # the handoff refresh writes only Express's .env, refuses api-laravel.env
 bash tests/verify-zenvora-admin-secret-refresh.sh  # rotation accepts short non-secrets, still refuses short secrets
 bash tests/verify-dayandyou-api-secret-refresh.sh  # exact KEY='value' file, every shape rule refuses, no value echoed
@@ -1774,9 +1776,206 @@ sudo -n /usr/local/sbin/deploy-provenance fetch family
 
 If the fingerprints do not match the documentation, do not install the file:
 stop and treat it as a possible interception.
-Rotating a key: generate a new one under the same name, add it with `gh api
-.../keys` as above, fetch once, then delete the old one (`gh api -X DELETE
-repos/ZenvoraAI/<repo>/keys/<id>`).
+Rotating or recovering a provenance key: "Deploy keys: rotate, revoke,
+recover" below.
+
+## Deploy keys: rotate, revoke, recover
+
+Three kinds of credential reach the host or act for it. The CEO is the only
+operator and does every step below; no agent and no workflow runs them.
+"Host" means a shell on the Lightsail instance through the Lightsail
+console's browser SSH (or `aws lightsail` CA login), which is the only human
+way in. "Laptop" means the CEO's workstation with `gh` logged in as a
+ZenvoraAI admin.
+
+| Key | Private half lives | Public half lives | Lost or leaked means |
+| --- | --- | --- | --- |
+| Gate key (GitHub Actions → host) | the app repository's deploy secret | a `restrict,command=` line in `~ubuntu/.ssh/authorized_keys` | whoever holds it can ask the gate for a deploy of a `main` release |
+| Provenance key (host → GitHub, read-only) | `/etc/deploy-provenance/<app>_ed25519`, root `0600` | a read-only deploy key of the app repository | it can read the app repository; nothing else |
+| Human CA certificate | Lightsail, issued per login | sshd `TrustedUserCAKeys` | a shell as `ubuntu`, with passwordless sudo |
+
+### a) Gate keys (GitHub Actions → host)
+
+One key per app; the secret names and `authorized_keys` lines are in each
+app's deploys section above ("Memorial API on Laravel", "Family API on
+Laravel", "Day and You API deploys", "zenvora-admin deploys", "SecureVault
+deploys"). Confirm the secret name before you replace it:
+`gh secret list -R ZenvoraAI/<repo>` (add `--env production` or `--env
+staging` where the deploy uses an environment).
+
+**Rotate** (old and new key both work until step 5, so no deploy fails):
+
+1. Laptop, CEO: make the new key in an empty directory.
+   ```bash
+   umask 077; ssh-keygen -q -t ed25519 -N '' -C "<app>-deploy-$(date -u +%Y%m%d)" -f ./<app>_deploy
+   cat ./<app>_deploy.pub
+   ```
+2. Host, CEO: add the new line under the old one, with the same forced
+   command (copy the old line's `restrict,command="…"` prefix exactly).
+   ```bash
+   cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date -u +%Y%m%d)
+   echo 'restrict,command="/usr/local/sbin/<app>-deploy-gate" ssh-ed25519 AAAA… <app>-deploy-YYYYMMDD' >> ~/.ssh/authorized_keys
+   grep -c 'restrict,command=' ~/.ssh/authorized_keys     # one more than before
+   grep -vc '^restrict,command=' ~/.ssh/authorized_keys   # 0: no unrestricted key
+   ```
+3. Laptop, CEO: replace the secret. `SSH_KNOWN_HOSTS` pins the *host's* key,
+   which a deploy-key rotation does not change; set it only after a host
+   rebuild (the line from `awk '{print "HOST", $1, $2}'
+   /etc/ssh/ssh_host_ed25519_key.pub` on the host).
+   ```bash
+   gh secret set DEPLOY_SSH_KEY [--env production] -R ZenvoraAI/<repo> < ./<app>_deploy
+   ```
+4. Laptop, CEO: verify the new key reaches the gate and nothing else. The gate
+   refusing `id` proves the key is accepted and forced; then run one real
+   deploy of the current release from the workflow. (The probe needs the
+   Lightsail firewall to let the laptop reach port 22; if it does not, the
+   real deploy is the check.)
+   ```bash
+   ssh -T -i ./<app>_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes ubuntu@HOST id
+   #   <app>-deploy-gate: only '…' is allowed   (exit 1)
+   ```
+5. Host, CEO: revoke the old key by deleting its line (match on its comment),
+   then check what is left as in step 2.
+   ```bash
+   grep -n 'restrict,command=' ~/.ssh/authorized_keys
+   sed -i '/ <old comment>$/d' ~/.ssh/authorized_keys
+   ```
+6. Laptop, CEO: `ssh -T -i <old key> ubuntu@HOST id` now gives
+   `Permission denied (publickey)`. Delete the new private key's local copy:
+   `rm -P ./<app>_deploy ./<app>_deploy.pub` (the GitHub secret is the only
+   copy).
+
+**Revoke at once** (the secret leaked): on the host, take step 2's backup
+first (`cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date -u +%Y%m%d)`),
+then do step 5, so the key stops working now; the app cannot deploy until
+steps 1–4 are done.
+Also look for deploys you did not start: `ls -lt ~ubuntu/*-deploy-logs/` on
+the host and the workflow's run list on GitHub.
+
+### b) Provenance keys (host → GitHub, read-only)
+
+**Rotate** with `scripts/deploy-key-rotate.sh`, on the host, from the
+checkout. The live key stays in place until the new one has fetched, so no
+deploy fails during a rotation.
+
+1. Host, CEO: `cd /opt/homelab-infra && git pull --ff-only`, then
+   `sudo bash scripts/deploy-key-rotate.sh <app> --dry-run`. It prints the
+   live key's fingerprint (the key that will be retired) and changes nothing.
+2. Host, CEO: `sudo bash scripts/deploy-key-rotate.sh <app> --apply`. It
+   writes `/etc/deploy-provenance/<app>_ed25519.new` (root `0600`) and prints
+   its public key and the exact `gh api … -F read_only=true` command. Run
+   again, it re-prints the same key.
+3. Laptop, CEO: run the printed `gh api` commands. The listing must show
+   `read_only: true` for every `homelab host release` key.
+4. Host, CEO: `sudo bash scripts/deploy-key-rotate.sh <app> --confirm-added`.
+   It reads `main` with the new key; only if that works it archives the old key
+   as `/etc/deploy-provenance/archive/<app>_ed25519.<UTC time>` and moves the
+   new one into place. It prints the commands that delete the old key on
+   GitHub, found by its public key.
+5. Laptop, CEO: run those delete commands (the `echo` must print exactly one
+   id), then the read-only check for every repository (see "Setting up the
+   mirrors and deploy keys").
+6. Host, CEO: `sudo -n /usr/local/sbin/deploy-provenance fetch <app>` succeeds.
+   When the old key is no longer wanted, `sudo rm
+   /etc/deploy-provenance/archive/<app>_ed25519.<UTC time>*`.
+
+If the host may be compromised, rotating on it does not help: the new key is
+born on the same host. Delete the deploy keys on GitHub first (that stops all
+deploys, which fail closed), then rebuild the host.
+
+**Recover** (2026-12-12: all four read-only keys disappeared from GitHub,
+cause unknown, and every deploy failed closed at `deploy-provenance fetch`).
+The keys on the host were intact, so the public halves were re-derived and
+re-added; nothing on the host changed.
+
+1. Host, CEO, for each app (`family`, `zenvora-admin`, `dayandyou-api`,
+   `securevault`): print the public half from the private key.
+   ```bash
+   sudo ssh-keygen -y -f /etc/deploy-provenance/<app>_ed25519
+   ```
+2. Laptop, CEO: add it read-only to that app's repository (app → repository:
+   `repo_for` in `scripts/deploy-provenance.sh`: family → family-media-api,
+   zenvora-admin → zenvora-admin, dayandyou-api → day-and-you-api,
+   securevault → securevault-framework).
+   ```bash
+   gh api repos/ZenvoraAI/<repo>/keys -f title='homelab host release provenance (read-only)' \
+     -f key='ssh-ed25519 AAAA…' -F read_only=true
+   ```
+3. Laptop, CEO: the read-only check for every repository ("Setting up the
+   mirrors and deploy keys"): exactly one `homelab host release` key each,
+   `read_only: true`.
+4. Host, CEO: `sudo -n /usr/local/sbin/deploy-provenance fetch <app>` for each
+   app, then re-run the failed deploys.
+5. Afterwards, CEO: the cause is still unknown, so check the org's audit log
+   for `public_key.delete` / `deploy_key` events
+   (`https://github.com/organizations/ZenvoraAI/settings/audit-log`). If they
+   were deleted by someone else, treat the keys as exposed and rotate each one
+   (above) instead of keeping the re-added ones.
+
+### c) Human access: revoke a Lightsail CA certificate
+
+Not rehearsed on the host; check each command there before relying on it.
+
+People log in with a short-lived certificate that Lightsail issues and signs
+with its CA (`TrustedUserCAKeys` in sshd); there is no human key in
+`authorized_keys`. A certificate is issued to whoever can call
+`lightsail:GetInstanceAccessDetails` (the console's browser SSH uses it), so
+revoking access means both stopping new certificates and ending the ones in
+use.
+
+1. AWS console, CEO: stop new certificates. Revoke the leaked credential: sign
+   the session out, deactivate the IAM user's access keys, or for a role use
+   "Revoke active sessions". Check that no other principal holds
+   `lightsail:GetInstanceAccessDetails` on this instance.
+2. Host, CEO (your own browser SSH session): find the other logins, by the
+   certificate's serial and key ID.
+   ```bash
+   sudo sshd -T | grep -i -E 'trustedusercakeys|revokedkeys'
+   sudo grep -E 'Accepted publickey .*CERT' /var/log/auth.log | tail -n 20
+   loginctl list-sessions
+   ```
+3. Host, CEO: refuse that certificate for the rest of its validity, with a key
+   revocation list. Never revoke by key ID (Lightsail may reuse an ID, and
+   revoking it would lock you out too). **Check the serial is unique first**:
+   a serial revocation refuses *every* certificate of this CA with that
+   serial, so a shared serial (for example `0`) would lock everyone out, you
+   included.
+   ```bash
+   S=<serial from auth.log>
+   # every login with this serial, and the certificate key each used:
+   sudo grep -E "CERT .*serial $S\b" /var/log/auth.log | grep -oE 'CERT SHA256:[^ ]+' | sort | uniq -c
+   # your own session's line (the newest login from your address) must NOT show this serial
+   ```
+   Only if the serial is not `0` and every line with it belongs to the
+   intruder's certificate, revoke the serial; otherwise revoke that one
+   certificate key by fingerprint (`sha256: SHA256:…` from the same log line):
+   ```bash
+   CA="$(sudo sshd -T | awk 'tolower($1)=="trustedusercakeys" {print $2}')"
+   echo "serial: $S" > /tmp/krl-spec          # or: echo 'sha256: SHA256:…' > /tmp/krl-spec
+   sudo test -f /etc/ssh/revoked_keys && U=-u || U=""
+   [ -z "$U" ] || sudo cp -p /etc/ssh/revoked_keys /etc/ssh/revoked_keys.bak   # for the undo below
+   sudo ssh-keygen -k $U -f /etc/ssh/revoked_keys -s "$CA" /tmp/krl-spec
+   # once only: sshd_config gets `RevokedKeys /etc/ssh/revoked_keys`
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+   Keep your session open and log in once more from a new browser SSH window
+   before closing it: a broken sshd config or a revocation that matches your
+   own certificate would otherwise lock everyone out. If that second login
+   fails, undo it from the session still open, then try a new login again:
+   ```bash
+   sudo sed -i 's|^RevokedKeys /etc/ssh/revoked_keys$|# &|' /etc/ssh/sshd_config
+   sudo sshd -t && sudo systemctl reload ssh
+   # if the line was added before today, restore the KRL instead:
+   # sudo cp -p /etc/ssh/revoked_keys.bak /etc/ssh/revoked_keys
+   ```
+4. Host, CEO: end the other session(s): `sudo loginctl terminate-session <id>`.
+5. Host, CEO: look for what the session left behind: new lines in
+   `~ubuntu/.ssh/authorized_keys` (only `restrict,command=` lines may exist),
+   `/etc/sudoers.d/`, crontabs, `/usr/local/sbin/*-gate` and
+   `/usr/local/sbin/deploy-provenance` against this checkout (`cmp`). Then
+   rotate the provenance keys (b), since root could read them.
+
+Do not remove `TrustedUserCAKeys`: that is the only way in, for you too.
 
 ## Container hardening
 
