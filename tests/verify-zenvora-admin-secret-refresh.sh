@@ -54,7 +54,6 @@ set_valid_params() {
   printf '%s' 'abcdef0123456789abcdef0123456789abcdef01' >"$PARAMS/GITHUB_APP_CLIENT_SECRET"
   printf '%s' 'alert-check-token-0123456789'  >"$PARAMS/ALERT_CHECK_TOKEN"
   printf '%s' 'ghp_exampleReadToken0123456789' >"$PARAMS/GHCR_READ_TOKEN"
-  printf '%s' 'cf-api-token-0123456789abcdef' >"$PARAMS/CLOUDFLARE_API_TOKEN"
   printf '%s' 'smtp.example.com'              >"$PARAMS/SMTP_HOST"
   printf '%s' '587'                           >"$PARAMS/SMTP_PORT"
   printf '%s' 'true'                          >"$PARAMS/SMTP_SECURE"
@@ -111,7 +110,7 @@ grep -q -- "$SMTP_PASS_VALUE" <<<"$OUT" && fail "a secret was echoed to stdout"
 
 # 2. The length floor still guards each real secret.
 for key in TOKEN_ENCRYPTION_KEY GITHUB_APP_CLIENT_SECRET ALERT_CHECK_TOKEN \
-           GHCR_READ_TOKEN CLOUDFLARE_API_TOKEN SMTP_PASS; do
+           GHCR_READ_TOKEN SMTP_PASS; do
   write_env_file; set_valid_params; set_param "$key" 'short'
   expect_refusal "a 5-char $key" "$key from SSM is only 5 chars"
 done
