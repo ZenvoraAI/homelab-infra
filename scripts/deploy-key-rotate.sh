@@ -20,12 +20,27 @@ set -euo pipefail
 # another; --confirm-added with nothing pending does nothing. Only public keys
 # and fingerprints are ever printed.
 #
+# Fingerprints and public keys are always derived from the private key
+# (ssh-keygen -y), never read from a .pub file: a run interrupted between the
+# two renames cannot make a stale .pub name the wrong key.
+#
 # DEPLOY_PROVENANCE_KEY_DIR and DEPLOY_PROVENANCE_URL are the same test
-# overrides deploy-provenance takes (tests/verify-deploy-key-rotate.sh).
-# sudo resets the environment, so a normal run never sees them.
+# overrides deploy-provenance takes, honoured only with
+# DEPLOY_KEY_ROTATE_TEST=1 (tests/verify-deploy-key-rotate.sh) and never by a
+# copy installed as /usr/local/sbin/deploy-key-rotate (-ef: same file, whatever
+# path or link reached it), as in deploy-provenance. sudo resets the
+# environment as well.
 
-KEY_DIR="${DEPLOY_PROVENANCE_KEY_DIR:-/etc/deploy-provenance}"
-TEST_URL="${DEPLOY_PROVENANCE_URL:-}"
+INSTALLED_PATH=/usr/local/sbin/deploy-key-rotate
+KEY_DIR=/etc/deploy-provenance
+TEST_URL=""
+TEST_MODE=""
+if [ "${DEPLOY_KEY_ROTATE_TEST:-}" = 1 ] && ! [ "${BASH_SOURCE[0]}" -ef "$INSTALLED_PATH" ]; then
+  KEY_DIR="${DEPLOY_PROVENANCE_KEY_DIR:-$KEY_DIR}"
+  TEST_URL="${DEPLOY_PROVENANCE_URL:-}"
+  TEST_MODE=1
+fi
+# Only the ssh command built below may reach GitHub, whoever runs this.
 unset GIT_SSH GIT_SSH_COMMAND
 FETCH_TIMEOUT_SECONDS=120
 SSH_CONNECT_TIMEOUT_SECONDS=15
@@ -46,8 +61,22 @@ repo_for() {
   esac
 }
 
-fingerprint() { ssh-keygen -lf "$1.pub" | awk '{print $2}'; }
-public_key() { awk '{print $1, $2}' "$1.pub"; }
+# <private key> -> "type base64 [comment]", from the private key itself.
+derived_public() { ssh-keygen -y -f "$1" </dev/null || refuse "cannot read the key $1"; }
+public_key() { derived_public "$1" | awk '{print $1, $2}'; }
+fingerprint() { public_key "$1" | ssh-keygen -lf - | awk '{print $2}'; }
+
+# Rewrites <key>.pub from <key> (0644, root-owned) when it differs.
+write_pub() {
+  local key="$1" want
+  want="$(public_key "$key") $(derived_public "$key" | awk '{print $3}')"
+  want="${want% }"
+  [ -f "$key.pub" ] && [ "$(cat "$key.pub")" = "$want" ] && return 0
+  printf '%s\n' "$want" >"$key.pub.tmp"
+  chmod 0644 "$key.pub.tmp"
+  own_root "$key.pub.tmp"
+  mv -f "$key.pub.tmp" "$key.pub"
+}
 
 # Root-owned in production; a test run as a normal user keeps its own files.
 own_root() { if [ "$(id -u)" = 0 ]; then chown root:root "$@"; fi; }
@@ -57,7 +86,7 @@ print_add_command() {
   title="$KEY_TITLE_PREFIX $(date -u +%Y-%m-%d)"
   cat <<EOF
 New public key for $APP ($(fingerprint "$NEW")):
-$(cat "$NEW.pub")
+$(derived_public "$NEW")
 
 On the laptop (gh logged in as a ZenvoraAI admin), register it read-only:
   gh api repos/$REPO/keys -f title='$title' -f key='$(public_key "$NEW")' -F read_only=true
@@ -108,6 +137,9 @@ cmd_apply() {
 
 cmd_confirm_added() {
   if [ ! -f "$NEW" ]; then
+    # A run cut off after the key rename leaves only .pub files to tidy.
+    rm -f "$NEW.pub"
+    write_pub "$LIVE"
     echo "deploy-key-rotate: no pending key for $APP ($NEW); nothing to confirm"
     return 0
   fi
@@ -120,11 +152,12 @@ cmd_confirm_added() {
   (umask 077 && mkdir -p "$ARCHIVE_DIR")
   own_root "$ARCHIVE_DIR"
   cp -p "$LIVE" "$ARCHIVE_DIR/${APP}_ed25519.$stamp"
-  cp -p "$LIVE.pub" "$ARCHIVE_DIR/${APP}_ed25519.$stamp.pub"
+  derived_public "$LIVE" >"$ARCHIVE_DIR/${APP}_ed25519.$stamp.pub"
   # rename(2) replaces the live file in one step: a deploy running now reads
   # either the old key or the new one, both still on GitHub.
   mv -f "$NEW" "$LIVE"
-  mv -f "$NEW.pub" "$LIVE.pub"
+  write_pub "$LIVE"
+  rm -f "$NEW.pub"
   echo "deploy-key-rotate: $APP now uses $(fingerprint "$LIVE"); old key archived as $ARCHIVE_DIR/${APP}_ed25519.$stamp"
   cat <<EOF
 On the laptop, delete the old key ($old_fp) from GitHub:
@@ -140,13 +173,13 @@ APP="$1"
 MODE="$2"
 REPO="$(repo_for "$APP")"
 case "$MODE" in --dry-run|--apply|--confirm-added) ;; *) usage ;; esac
-if [ -z "${DEPLOY_PROVENANCE_KEY_DIR:-}" ] && [ "$(id -u)" != 0 ]; then
+if [ -z "$TEST_MODE" ] && [ "$(id -u)" != 0 ]; then
   refuse "run as root (sudo): the keys are root 0600"
 fi
 LIVE="$KEY_DIR/${APP}_ed25519"
 NEW="$LIVE.new"
 ARCHIVE_DIR="$KEY_DIR/archive"
-[ -f "$LIVE" ] && [ -f "$LIVE.pub" ] \
+[ -f "$LIVE" ] \
   || refuse "no live key for $APP at $LIVE; first-time setup is README \"Setting up the mirrors and deploy keys\""
 
 case "$MODE" in

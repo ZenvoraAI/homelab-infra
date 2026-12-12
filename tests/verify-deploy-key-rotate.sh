@@ -27,7 +27,7 @@ mkdir -p "$KEYS"
 ALL_OUT="$TMP/all-output"; : >"$ALL_OUT"
 run() {  # run <args...>: STATUS and OUT; every output is kept for the private-key check
   STATUS=0
-  OUT="$(env PATH="$BIN:$PATH" bash "$SCRIPT" "$@" 2>&1)" || STATUS=$?
+  OUT="$(env PATH="$BIN:$PATH" DEPLOY_KEY_ROTATE_TEST=1 bash "$SCRIPT" "$@" 2>&1)" || STATUS=$?
   printf '%s\n' "$OUT" >>"$ALL_OUT"
 }
 ok() { [ "$STATUS" = 0 ] || fail "$1: exit $STATUS\n$OUT"; }
@@ -59,10 +59,10 @@ run other --apply; refused "an unknown app" "unknown app 'other'"
 # An app without a live key: rotation is not first-time setup.
 run zenvora-admin --apply; refused "no live key" 'no live key for zenvora-admin'
 [ ! -e "$KEYS/zenvora-admin_ed25519.new" ] || fail "a refused --apply generated a key"
-# Without the test override it must run as root.
+# Without the test flag the overrides are ignored, so it must run as root.
 if [ "$(id -u)" != 0 ]; then
-  STATUS=0; OUT="$(env -u DEPLOY_PROVENANCE_KEY_DIR bash "$SCRIPT" family --dry-run 2>&1)" || STATUS=$?
-  refused "not root" 'run as root'
+  STATUS=0; OUT="$(bash "$SCRIPT" family --dry-run 2>&1)" || STATUS=$?
+  refused "overrides without the test flag" 'run as root'
 fi
 
 # Dry run, nothing pending: changes nothing, names the key it would retire.
@@ -119,9 +119,64 @@ run family --confirm-added; ok "confirm-added again"
 has "confirm-added again" "nothing to confirm"
 [ "$(snapshot)" = "$BEFORE" ] || fail "a second --confirm-added changed the key directory"
 
+# The test fetch uses deploy-provenance's ssh command, option for option: a
+# fake ssh records the argv of both (the real transport, no test URL) and
+# fails, so nothing leaves this machine. A GIT_SSH_COMMAND in the caller's
+# environment must replace neither.
+run family --apply; ok "apply for the ssh check"
+: >"$KEYS/known_hosts"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$SSH_ARGS"\nexit 255\n' >"$BIN/ssh"; chmod +x "$BIN/ssh"
+export SSH_ARGS="$TMP/ssh-args-rotate"
+GIT_SSH_COMMAND="$BIN/never" DEPLOY_PROVENANCE_URL="" run family --confirm-added
+refused "the fake ssh fails the test fetch" 'with the new key failed'
+[ -s "$SSH_ARGS" ] || fail "the test fetch did not run ssh from PATH (core.sshCommand overridden?):\n$OUT"
+[ -f "$KEYS/family_ed25519.new" ] || fail "a failed test fetch consumed the pending key"
+export SSH_ARGS="$TMP/ssh-args-provenance"
+STATUS=0
+env PATH="$BIN:$PATH" GIT_SSH_COMMAND="$BIN/never" DEPLOY_PROVENANCE_URL="" \
+  bash "$ROOT/scripts/deploy-provenance.sh" fetch family >/dev/null 2>&1 || STATUS=$?
+[ "$STATUS" != 0 ] && [ -s "$SSH_ARGS" ] || fail "deploy-provenance did not run the fake ssh"
+diff <(sed 's|^\(.*/family_ed25519\)\.new$|\1|' "$TMP/ssh-args-rotate") "$TMP/ssh-args-provenance" \
+  || fail "the test fetch's ssh argv differs from deploy-provenance's (above)"
+grep -qx -- "$KEYS/family_ed25519.new" "$TMP/ssh-args-rotate" || fail "the test fetch did not use the new key"
+grep -qx 'git@github.com' "$TMP/ssh-args-rotate" || fail "the test fetch does not go to git@github.com"
+rm "$BIN/ssh"; unset SSH_ARGS
+
+# A run cut off between the two renames: the new private key is live, the
+# .pub files are the old ones. Fingerprints come from the private key, so the
+# dry run names the key really in use, and the next --confirm-added tidies up.
+LIVE_NEXT_FP="$(ssh-keygen -y -f "$KEYS/family_ed25519.new" | ssh-keygen -lf - | awk '{print $2}')"
+STALE_FP="$(fp "$KEYS/family_ed25519.pub")"
+[ "$LIVE_NEXT_FP" != "$STALE_FP" ] || fail "fixture: the pending key must differ from the live one"
+cp "$KEYS/family_ed25519.new" "$TMP/next-private"
+mv "$KEYS/family_ed25519.new" "$KEYS/family_ed25519"
+run family --dry-run; ok "dry run after an interrupted swap"
+has "dry run after an interrupted swap" "live key: $KEYS/family_ed25519 ($LIVE_NEXT_FP)"
+! grep -qF "$STALE_FP" <<<"$OUT" || fail "the dry run named the stale .pub's key:\n$OUT"
+run family --confirm-added; ok "confirm-added after an interrupted swap"
+[ "$(fp "$KEYS/family_ed25519.pub")" = "$LIVE_NEXT_FP" ] || fail "the live .pub was not rewritten from the private key"
+[ ! -e "$KEYS/family_ed25519.new.pub" ] || fail "the stale pending .pub was left behind"
+
+# The installed copy ignores the overrides even with the test flag. A stand-in
+# copy whose only changes are the installed path, the key directory and the
+# root check (all moved here) plays it, reached by its path and by a symlink.
+INST="$TMP/installed"; mkdir -p "$INST/sbin" "$INST/keys"
+ssh-keygen -q -t ed25519 -N '' -C inst -f "$INST/keys/family_ed25519" </dev/null
+sed -e "s|^INSTALLED_PATH=/usr/local/sbin/deploy-key-rotate\$|INSTALLED_PATH=$INST/sbin/deploy-key-rotate|" \
+  -e "s|^KEY_DIR=/etc/deploy-provenance\$|KEY_DIR=$INST/keys|" \
+  -e 's|"$(id -u)" != 0 ]; then$|"$(id -u)" = never ]; then|' "$SCRIPT" >"$INST/sbin/deploy-key-rotate"
+[ "$(diff "$SCRIPT" "$INST/sbin/deploy-key-rotate" | grep -c '^>')" = 3 ] || fail "the stand-in must differ in exactly three lines"
+ln -s "$INST/sbin/deploy-key-rotate" "$TMP/link"
+for path in "$INST/sbin/deploy-key-rotate" "$INST/sbin/../sbin/deploy-key-rotate" "$TMP/link"; do
+  STATUS=0
+  OUT="$(env DEPLOY_KEY_ROTATE_TEST=1 bash "$path" family --dry-run 2>&1)" || STATUS=$?
+  ok "installed stand-in via $path"
+  has "installed stand-in via $path" "live key: $INST/keys/family_ed25519"
+done
+
 # No private key in any output: no PEM armour, no line of either private key's body.
 ! grep -q 'PRIVATE KEY' "$ALL_OUT" || fail "a private key header reached the output"
-for key in "$TMP/old-private" "$TMP/new-private"; do
+for key in "$TMP/old-private" "$TMP/new-private" "$TMP/next-private"; do
   grep -v -- '-----' "$key" >"$TMP/body"
   ! grep -qF -f "$TMP/body" "$ALL_OUT" || fail "private key material from $key reached the output"
 done

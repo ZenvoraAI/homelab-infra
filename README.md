@@ -1845,8 +1845,10 @@ staging` where the deploy uses an environment).
    `rm -P ./<app>_deploy ./<app>_deploy.pub` (the GitHub secret is the only
    copy).
 
-**Revoke at once** (the secret leaked): do step 5 first, so the key stops
-working now, and accept that the app cannot deploy until steps 1–4 are done.
+**Revoke at once** (the secret leaked): on the host, take step 2's backup
+first (`cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date -u +%Y%m%d)`),
+then do step 5, so the key stops working now; the app cannot deploy until
+steps 1–4 are done.
 Also look for deploys you did not start: `ls -lt ~ubuntu/*-deploy-logs/` on
 the host and the workflow's run list on GitHub.
 
@@ -1933,18 +1935,39 @@ use.
    loginctl list-sessions
    ```
 3. Host, CEO: refuse that certificate for the rest of its validity, with a key
-   revocation list. Revoke by serial, not by key ID (Lightsail may reuse an ID,
-   and revoking it would lock you out too).
+   revocation list. Never revoke by key ID (Lightsail may reuse an ID, and
+   revoking it would lock you out too). **Check the serial is unique first**:
+   a serial revocation refuses *every* certificate of this CA with that
+   serial, so a shared serial (for example `0`) would lock everyone out, you
+   included.
+   ```bash
+   S=<serial from auth.log>
+   # every login with this serial, and the certificate key each used:
+   sudo grep -E "CERT .*serial $S\b" /var/log/auth.log | grep -oE 'CERT SHA256:[^ ]+' | sort | uniq -c
+   # your own session's line (the newest login from your address) must NOT show this serial
+   ```
+   Only if the serial is not `0` and every line with it belongs to the
+   intruder's certificate, revoke the serial; otherwise revoke that one
+   certificate key by fingerprint (`sha256: SHA256:…` from the same log line):
    ```bash
    CA="$(sudo sshd -T | awk 'tolower($1)=="trustedusercakeys" {print $2}')"
-   echo 'serial: <serial from auth.log>' > /tmp/krl-spec
+   echo "serial: $S" > /tmp/krl-spec          # or: echo 'sha256: SHA256:…' > /tmp/krl-spec
    sudo test -f /etc/ssh/revoked_keys && U=-u || U=""
+   [ -z "$U" ] || sudo cp -p /etc/ssh/revoked_keys /etc/ssh/revoked_keys.bak   # for the undo below
    sudo ssh-keygen -k $U -f /etc/ssh/revoked_keys -s "$CA" /tmp/krl-spec
    # once only: sshd_config gets `RevokedKeys /etc/ssh/revoked_keys`
    sudo sshd -t && sudo systemctl reload ssh
    ```
    Keep your session open and log in once more from a new browser SSH window
-   before closing it: a broken sshd config would otherwise lock everyone out.
+   before closing it: a broken sshd config or a revocation that matches your
+   own certificate would otherwise lock everyone out. If that second login
+   fails, undo it from the session still open, then try a new login again:
+   ```bash
+   sudo sed -i 's|^RevokedKeys /etc/ssh/revoked_keys$|# &|' /etc/ssh/sshd_config
+   sudo sshd -t && sudo systemctl reload ssh
+   # if the line was added before today, restore the KRL instead:
+   # sudo cp -p /etc/ssh/revoked_keys.bak /etc/ssh/revoked_keys
+   ```
 4. Host, CEO: end the other session(s): `sudo loginctl terminate-session <id>`.
 5. Host, CEO: look for what the session left behind: new lines in
    `~ubuntu/.ssh/authorized_keys` (only `restrict,command=` lines may exist),
