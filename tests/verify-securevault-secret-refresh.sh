@@ -65,6 +65,7 @@ TRICKY_JWT='jwt$secret${HOME} with # hash and = sign 0123456789'
 # shellcheck disable=SC2016
 TRICKY_SMTP_PASS='p$a#s"s w=rd!'
 HINT='hint-secret-0123456789abcdefghijklmnop'
+AUDIT_KEY='audit-hash-key-0123456789abcdefghijk'
 EXT_A=abcdefghijklmnopabcdefghijklmnop
 EXT_B=ponmlkjihgfedcbaponmlkjihgfedcba
 
@@ -75,6 +76,7 @@ set_valid_params() {
   set_param DATABASE_URL 'postgresql://securevault:dbpw@127.0.0.1:5432/securevault'
   set_param JWT_SECRET "$TRICKY_JWT"
   set_param INHERITANCE_HINT_SECRET "$HINT"
+  set_param AUDIT_HASH_KEY "$AUDIT_KEY"
   set_param WEBAUTHN_RP_ID 'valtou.com'
   set_param WEBAUTHN_ORIGINS 'https://portal.valtou.com'
   set_param ALLOWED_ORIGINS 'https://portal.valtou.com, https://valtou.com'
@@ -97,6 +99,8 @@ set_full_optionals() {
   set_param GOOGLE_REDIRECT_URI 'https://api.valtou.com/api/auth/google/callback'
   set_param OBJECT_STORE 's3'
   set_param DECRYPTABILITY_ALERT_EMAIL 'alerts@example.com'
+  set_param WRAP_REFUSE_V1 'true'
+  set_param SES_SECRET_CONFIGURATION_SET 'valtou-secret_mail-1'
   set_param PHOTO_S3_BUCKET 'valtou-vault-photos-prod'
   set_param PHOTO_S3_REGION 'ap-southeast-2'
   set_param PHOTO_S3_ACCESS_KEY_ID 'AKIAIOSFODNN7EXAMPLE'
@@ -110,9 +114,10 @@ set_full_optionals() {
 expected_file() {
   local key
   echo "# Written by scripts/refresh-securevault-secrets.sh from SSM /securevault/prod/ -- do not hand-edit."
-  for key in DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS \
+  for key in DATABASE_URL JWT_SECRET INHERITANCE_HINT_SECRET AUDIT_HASH_KEY WEBAUTHN_RP_ID WEBAUTHN_ORIGINS ALLOWED_ORIGINS \
              FRONTEND_URL CAPTCHA_SECRET SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS EMAIL_FROM \
              CAPTCHA_PROVIDER PASSWORD_RESET_PATH EXTENSION_IDS OBJECT_STORE DECRYPTABILITY_ALERT_EMAIL \
+             WRAP_REFUSE_V1 SES_SECRET_CONFIGURATION_SET \
              GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_REDIRECT_URI \
              PHOTO_S3_BUCKET PHOTO_S3_REGION PHOTO_S3_ACCESS_KEY_ID PHOTO_S3_SECRET_ACCESS_KEY \
              WEBAUTHN_CARDS_RP_ID WEBAUTHN_CARDS_ORIGINS; do
@@ -166,7 +171,10 @@ OUT="$(run_refresh)" || fail "valid values should be written, got:\n$OUT"
 [ "$(cat "$SECRETS/api.env")" = "$(expected_file)" ] \
   || fail "env file content differs:\n$(diff <(expected_file) "$SECRETS/api.env" || true)"
 grep -qxF "JWT_SECRET='$TRICKY_JWT'" "$SECRETS/api.env" || fail "JWT_SECRET not written literally"
+grep -qxF "AUDIT_HASH_KEY='$AUDIT_KEY'" "$SECRETS/api.env" || fail "AUDIT_HASH_KEY not written"
 grep -q ALLOWED_EXTENSION_ORIGINS "$SECRETS/api.env" && fail "no EXTENSION_IDS must mean no ALLOWED_EXTENSION_ORIGINS"
+grep -Eq '^(WRAP_REFUSE_V1|SES_SECRET_CONFIGURATION_SET)=' "$SECRETS/api.env" \
+  && fail "unset WRAP_REFUSE_V1 / SES_SECRET_CONFIGURATION_SET must stay out of the file"
 [ "$(mode_of "$SECRETS/api.env")" = 600 ] || fail "env file is not 0600"
 [ "$(mode_of "$SECRETS")" = 700 ] || fail "secrets dir is not 0700"
 grep -qx '1000:1001 securevault' "$LOGS/chown" || fail "new dir not chowned to SUDO_USER:\n$(cat "$LOGS/chown")"
@@ -204,6 +212,14 @@ run_refresh >/dev/null || fail "apex and ported subdomain origins must be accept
 set_param OBJECT_STORE off
 run_refresh >/dev/null || fail "OBJECT_STORE=off with PHOTO_S3_* staged must be accepted"
 
+# WRAP_REFUSE_V1=false and a 64-char configuration set name are accepted.
+set_param WRAP_REFUSE_V1 false
+set_param SES_SECRET_CONFIGURATION_SET "$(printf 'a%.0s' $(seq 64))"
+run_refresh >/dev/null || fail "WRAP_REFUSE_V1=false and a 64-char SES configuration set must be accepted"
+grep -qxF "WRAP_REFUSE_V1='false'" "$SECRETS/api.env" || fail "WRAP_REFUSE_V1=false not written"
+[ "$(cat "$SECRETS/api.env")" = "$(expected_file)" ] \
+  || fail "env file content differs after WRAP_REFUSE_V1/SES change:\n$(diff <(expected_file) "$SECRETS/api.env" || true)"
+
 # 3. Arguments and owner.
 out="$(run_refresh prod)" && fail "an argument must be refused"
 grep -q 'usage:' <<<"$out" || fail "an argument should print usage"
@@ -220,6 +236,10 @@ refuse() { # key value pattern
 refuse DATABASE_URL 'mysql://u:p@h/db' 'DATABASE_URL must start with postgres'
 refuse JWT_SECRET "$(printf 'j%.0s' $(seq 31))" 'JWT_SECRET from SSM is only 31 chars'
 refuse INHERITANCE_HINT_SECRET 'short' 'INHERITANCE_HINT_SECRET from SSM is only 5 chars'
+refuse AUDIT_HASH_KEY "$(printf 'k%.0s' $(seq 31))" 'AUDIT_HASH_KEY from SSM is only 31 chars'
+refuse AUDIT_HASH_KEY "$(printf ' %.0s' $(seq 40))" 'AUDIT_HASH_KEY from SSM is blank'
+refuse AUDIT_HASH_KEY "$(printf ' \t%.0s' $(seq 20))" 'AUDIT_HASH_KEY from SSM is blank'
+refuse AUDIT_HASH_KEY '' 'empty AUDIT_HASH_KEY'
 refuse WEBAUTHN_RP_ID 'https://valtou.com' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
 refuse WEBAUTHN_RP_ID 'valtou.com:443' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
 refuse WEBAUTHN_RP_ID 'Valtou.com' 'WEBAUTHN_RP_ID must be a bare lowercase domain'
@@ -245,6 +265,14 @@ refuse DECRYPTABILITY_ALERT_EMAIL 'not-an-email' 'DECRYPTABILITY_ALERT_EMAIL mus
 refuse DECRYPTABILITY_ALERT_EMAIL 'a@b..co' 'DECRYPTABILITY_ALERT_EMAIL must be one email address'
 refuse DECRYPTABILITY_ALERT_EMAIL 'a@-b.co' 'DECRYPTABILITY_ALERT_EMAIL must be one email address'
 refuse DECRYPTABILITY_ALERT_EMAIL 'a@b.co, c@d.co' 'DECRYPTABILITY_ALERT_EMAIL must be one email address'
+for v in TRUE True 1 yes on ' true' 'true '; do
+  refuse WRAP_REFUSE_V1 "$v" 'WRAP_REFUSE_V1 must be exactly true or false'
+done
+refuse WRAP_REFUSE_V1 '' 'empty WRAP_REFUSE_V1'
+refuse SES_SECRET_CONFIGURATION_SET 'valtou.secret' 'SES_SECRET_CONFIGURATION_SET must be an SES configuration set name'
+refuse SES_SECRET_CONFIGURATION_SET 'valtou secret' 'SES_SECRET_CONFIGURATION_SET must be an SES configuration set name'
+refuse SES_SECRET_CONFIGURATION_SET "$(printf 'a%.0s' $(seq 65))" 'SES_SECRET_CONFIGURATION_SET must be an SES configuration set name'
+refuse SES_SECRET_CONFIGURATION_SET '' 'empty SES_SECRET_CONFIGURATION_SET'
 refuse EXTENSION_IDS "$EXT_A,not-an-id" 'EXTENSION_IDS entries must be 32 letters a-p'
 refuse EXTENSION_IDS "${EXT_A}q" 'EXTENSION_IDS entries must be 32 letters a-p'
 refuse OBJECT_STORE 'local-fs' 'OBJECT_STORE must be s3 or off'
@@ -274,6 +302,8 @@ expect_refusal "a short photo secret" 'PHOTO_S3_SECRET_ACCESS_KEY from SSM is on
 #    Google trio all-or-nothing.
 seed_old_file; set_valid_params; rm "$PARAMS/WEBAUTHN_RP_ID"
 expect_refusal "a missing WEBAUTHN_RP_ID" 'missing required parameter /securevault/prod/WEBAUTHN_RP_ID'
+seed_old_file; set_valid_params; rm "$PARAMS/AUDIT_HASH_KEY"
+expect_refusal "a missing AUDIT_HASH_KEY" 'missing required parameter /securevault/prod/AUDIT_HASH_KEY'
 seed_old_file; set_valid_params; set_param VAULT_KEK 'escrow-is-gone-0123456789'
 expect_refusal "an unknown VAULT_KEK" 'unknown parameter /securevault/prod/VAULT_KEK'
 seed_old_file; set_valid_params; set_param ALLOWED_EXTENSION_ORIGINS "chrome-extension://$EXT_A"
@@ -294,7 +324,7 @@ expect_refusal "a failed fetch" 'could not fetch /securevault/prod/'
 rm "$LOGS/aws-fail-get-parameter"
 
 # 7. No value ever reached stdout/stderr, across every run above.
-for v in "$TRICKY_JWT" "$TRICKY_SMTP_PASS" "$HINT" securevault:dbpw captcha-secret-value GOCSPX-google \
+for v in "$TRICKY_JWT" "$TRICKY_SMTP_PASS" "$HINT" "$AUDIT_KEY" kkkkkkkkkkkkkkkkkkkk securevault:dbpw captcha-secret-value GOCSPX-google \
          wJalrXUtnFEMI/K7MDENG AKIAI44QH8DHBEXAMPLE "$EXT_A" escrow-is-gone jjjjjjjjjjjjjjjjjjjj not-an-id; do
   grep -qF -- "$v" "$ALL_OUTPUT" && fail "a value was echoed: $v"
 done

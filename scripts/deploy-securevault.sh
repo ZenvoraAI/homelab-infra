@@ -43,6 +43,7 @@ BACKUP_DIR="$HOME/backups/securevault"
 BACKUP_RETENTION_DAYS=14
 READY_ATTEMPTS=30
 READY_INTERVAL_SECONDS=2
+HASH_INVITE_CODES_TIMEOUT_SECONDS=120
 
 # Set EXTENSION_SIGNIN_REQUIRED=1 for the preflight once the extension is meant
 # to work, and the preflight fails the deploy instead of only warning. A host
@@ -208,6 +209,16 @@ if [ "$READY" = true ]; then
   if ! scripts/image-pins.sh promote securevault-api "$SECUREVAULT_API_TAG"; then
     echo "securevault-api $SECUREVAULT_API_TAG is healthy and serving, but its image pin was not recorded; on the host run: cd /opt/homelab-infra && scripts/image-pins.sh promote securevault-api $SECUREVAULT_API_TAG" >&2
     exit 1
+  fi
+  # SEC-INV-HOST: hash any invite codes still stored in plaintext. Only here,
+  # once the new image is healthy, serving and pinned, and inside that running
+  # container, so it is the release's own code. The command is idempotent
+  # (already-hashed codes are skipped), so it runs on every deploy. A failure is
+  # reported loudly but neither rolls back nor fails the deploy: the release is
+  # already serving and the command can be rerun by hand. Time-capped so a hung
+  # command cannot hold the deploy; a timeout is a failure like any other.
+  if ! timeout "$HASH_INVITE_CODES_TIMEOUT_SECONDS" docker compose exec -T securevault-api php artisan securevault:hash-invite-codes; then
+    echo "❌ securevault-api $SECUREVAULT_API_TAG is healthy and serving, but securevault:hash-invite-codes FAILED or timed out (${HASH_INVITE_CODES_TIMEOUT_SECONDS}s): invite codes may still be plaintext, or this image does not have the command (a rollback to an older release). On the host run: cd /opt/homelab-infra && docker compose exec -T securevault-api php artisan securevault:hash-invite-codes" >&2
   fi
   # Best-effort: a cleanup failure must never turn an already-healthy
   # deployment into a failed one. Only removes images unreferenced by
