@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# One ephemeral GitHub Actions runner slot: register, run exactly one job in a fresh
+# container, then exit. systemd (ci-runner@N) restarts it for the next job.
+# The org token never enters the container; only a one-hour registration token does.
+set -euo pipefail
+
+SLOT="${1:?slot number}"
+ORG="ZenvoraAI"
+IMAGE="ci-runner-local:latest"
+TOKEN_FILE="/etc/ci-runner/token"
+NETWORK="ci-isolated"
+
+[[ -r "$TOKEN_FILE" ]] || { echo "missing $TOKEN_FILE" >&2; exit 1; }
+PAT="$(tr -d '[:space:]' < "$TOKEN_FILE")"
+
+reg_json="$(curl -fsS -X POST \
+  -H "Authorization: Bearer ${PAT}" -H "Accept: application/vnd.github+json" \
+  "https://api.github.com/orgs/${ORG}/actions/runners/registration-token")" \
+  || { echo "registration-token request failed" >&2; exit 1; }
+REG_TOKEN="$(printf '%s' "$reg_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+
+docker image inspect "$IMAGE" >/dev/null 2>&1 || systemctl start ci-runner-image.service
+NAME="ci-runner-01-s${SLOT}-$(date +%s)"
+
+exec docker run --rm --name "ci-slot-${SLOT}" \
+  --runtime=sysbox-runc \
+  --network "$NETWORK" --dns 1.1.1.1 --dns 9.9.9.9 \
+  --cpus 2 --memory 12g --pids-limit 8192 \
+  -e REG_TOKEN="$REG_TOKEN" -e RUNNER_NAME="$NAME" -e ORG_URL="https://github.com/${ORG}" \
+  "$IMAGE" /usr/local/bin/start-job.sh

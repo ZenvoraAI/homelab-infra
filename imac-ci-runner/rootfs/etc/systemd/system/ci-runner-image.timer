@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly rebuild of the local CI runner image
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

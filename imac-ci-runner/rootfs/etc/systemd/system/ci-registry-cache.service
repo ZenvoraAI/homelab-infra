@@ -1,0 +1,19 @@
+[Unit]
+Description=Read-only npm registry cache (Verdaccio) for CI jobs
+After=docker.service ci-network.service
+Requires=docker.service ci-network.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f ci-registry-cache
+ExecStart=/usr/bin/docker run --rm --name ci-registry-cache \
+  --network ci-isolated --ip 172.30.0.250 --dns 1.1.1.1 --dns 9.9.9.9 \
+  --read-only --tmpfs /tmp --memory 1g --pids-limit 512 \
+  -v /etc/ci-runner/verdaccio/config.yaml:/verdaccio/conf/config.yaml:ro \
+  -v /var/lib/ci-registry-cache:/verdaccio/storage \
+  verdaccio/verdaccio:7.0.2
+ExecStop=/usr/bin/docker stop ci-registry-cache
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

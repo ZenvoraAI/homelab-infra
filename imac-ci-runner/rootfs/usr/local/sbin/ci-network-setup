@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Isolated bridge for CI job containers: no container-to-container traffic and no
+# access to private networks (LAN, router, other homelab hosts); internet only.
+# One exception: jobs may reach the read-only npm cache at 172.30.0.250:4873.
+set -euo pipefail
+NET=ci-isolated
+SUBNET=172.30.0.0/24
+CACHE_IP=172.30.0.250
+docker network inspect "$NET" >/dev/null 2>&1 || docker network create \
+  --driver bridge --subnet "$SUBNET" \
+  --opt com.docker.network.bridge.enable_icc=false \
+  --opt com.docker.network.bridge.name=br-ci "$NET" >/dev/null
+for dst in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+  iptables -C DOCKER-USER -s "$SUBNET" -d "$dst" -j DROP 2>/dev/null \
+    || iptables -I DOCKER-USER -s "$SUBNET" -d "$dst" -j DROP
+done
+# Inserted after the drops so they end up first in the chain.
+iptables -C DOCKER-USER -s "$CACHE_IP" -d "$SUBNET" -p tcp --sport 4873 -j ACCEPT 2>/dev/null \
+  || iptables -I DOCKER-USER -s "$CACHE_IP" -d "$SUBNET" -p tcp --sport 4873 -j ACCEPT
+iptables -C DOCKER-USER -s "$SUBNET" -d "$CACHE_IP" -p tcp --dport 4873 -j ACCEPT 2>/dev/null \
+  || iptables -I DOCKER-USER -s "$SUBNET" -d "$CACHE_IP" -p tcp --dport 4873 -j ACCEPT

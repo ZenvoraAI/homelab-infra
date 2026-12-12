@@ -1,0 +1,12 @@
+[Unit]
+Description=Isolated Docker network and egress rules for CI runners
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ci-network-setup
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Ephemeral GitHub Actions runner slot %i
+After=docker.service network-online.target ci-network.service
+Requires=docker.service ci-network.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ci-runner-slot %i
+ExecStopPost=-/usr/bin/docker rm -f ci-slot-%i
+Restart=always
+RestartSec=10
+# Back off if GitHub or the token keeps failing
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

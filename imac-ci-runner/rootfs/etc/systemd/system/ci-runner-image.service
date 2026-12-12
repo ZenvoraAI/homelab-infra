@@ -1,0 +1,10 @@
+[Unit]
+Description=Rebuild the local CI runner image on top of the latest official image
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker build --pull -q -t ci-runner-local:latest /etc/ci-runner/image
+ExecStartPost=-/usr/bin/docker image prune -f

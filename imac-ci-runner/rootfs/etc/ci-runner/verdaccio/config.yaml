@@ -1,0 +1,30 @@
+# Read-only pull-through cache of registry.npmjs.org for CI jobs on ci-runner-01.
+# Jobs can only download; nobody can publish or register (max_users: -1).
+storage: /verdaccio/storage/data
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    max_users: -1
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+    cache: true
+    timeout: 60s
+    maxage: 10m
+packages:
+  '@*/*':
+    access: $all
+    publish: $nobody
+    unpublish: $nobody
+    proxy: npmjs
+  '**':
+    access: $all
+    publish: $nobody
+    unpublish: $nobody
+    proxy: npmjs
+web:
+  enable: false
+server:
+  keepAliveTimeout: 60
+listen: 0.0.0.0:4873
+log: { type: stdout, format: pretty, level: warn }
