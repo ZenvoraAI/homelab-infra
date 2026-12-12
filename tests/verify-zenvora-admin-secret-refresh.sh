@@ -73,6 +73,7 @@ DB_PATH=/app/data/zenvora.db
 DOCKER_PROXY_URL=http://docker-socket-proxy:2375
 SMTP_PORT=old-port
 SMTP_PASS=old-pass
+CLOUDFLARE_API_TOKEN=keepme-hand-set
 ENV
   chmod 600 "$SECRETS/.env"
 }
@@ -106,6 +107,8 @@ OUT="$(run_refresh)" || fail "realistic values should be written, got:\n$OUT"
 [ "$(grep -c '^SMTP_PORT=' "$SECRETS/.env")" = 1 ] || fail "duplicate SMTP_PORT lines"
 grep -q '^DOCKER_PROXY_URL=http://docker-socket-proxy:2375$' "$SECRETS/.env" \
   || fail "a static line was lost"
+grep -qx 'CLOUDFLARE_API_TOKEN=keepme-hand-set' "$SECRETS/.env" \
+  || fail "an unmanaged CLOUDFLARE_API_TOKEN line was not preserved"
 grep -q -- "$SMTP_PASS_VALUE" <<<"$OUT" && fail "a secret was echoed to stdout"
 
 # 2. The length floor still guards each real secret.
